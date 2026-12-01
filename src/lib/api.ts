@@ -263,22 +263,41 @@ async function fetchMergedProjects(params?: Params): Promise<{ rows: any[]; supa
 }
 
 async function fetchMergedAllotments(): Promise<{ rows: any[]; supaOk: boolean }> {
-  const [supaRes, gwRes] = await Promise.all([
+  const [supaRes, vndRes, gwRes] = await Promise.all([
     supabase.from("smr_vendor_allotments").select("*").order("id", { ascending: false }),
+    supabase.from("smr_vendors").select("vendor_code, vendor_name"),
     request<{ data?: any[] }>("GET", "/vendor/allotments").catch(() => null),
   ]);
   const supaRows = !supaRes.error && Array.isArray(supaRes.data) ? supaRes.data : [];
   const gwRows = Array.isArray(gwRes?.data) ? gwRes!.data : [];
 
+  // Build set of active/registered vendor codes & names so deleted vendors' old gateway allotments don't resurrect them
+  const activeVendorCodes = new Set<string>();
+  const hasVendorTable = !vndRes.error && Array.isArray(vndRes.data);
+  if (hasVendorTable) {
+    for (const v of vndRes.data!) {
+      if (v.vendor_code) activeVendorCodes.add(String(v.vendor_code).toLowerCase().trim());
+      if (v.vendor_name) activeVendorCodes.add(String(v.vendor_name).toLowerCase().trim());
+    }
+  }
+
   const mergedMap = new Map<string, any>();
   gwRows.forEach((a: any, idx: number) => {
     const vid = String(a.vendor_id || "").toLowerCase().trim();
+    const vname = String(a.vendor_name || "").toLowerCase().trim();
+    if (hasVendorTable && !activeVendorCodes.has(vid) && (!vname || !activeVendorCodes.has(vname))) {
+      return;
+    }
     const pid = String(a.project_id || "").toLowerCase().trim();
     const key = vid && pid ? `${vid}::${pid}` : `gw-${a.id ?? idx}`;
     mergedMap.set(key, a);
   });
   supaRows.forEach((a: any, idx: number) => {
     const vid = String(a.vendor_id || "").toLowerCase().trim();
+    const vname = String(a.vendor_name || "").toLowerCase().trim();
+    if (hasVendorTable && !activeVendorCodes.has(vid) && (!vname || !activeVendorCodes.has(vname))) {
+      return;
+    }
     const pid = String(a.project_id || "").toLowerCase().trim();
     const key = vid && pid ? `${vid}::${pid}` : `supa-${a.id ?? idx}`;
     mergedMap.set(key, a);
@@ -1038,9 +1057,16 @@ export const api = {
           updated_at: new Date().toISOString(),
         };
 
-        if (v.id || v.dbId) {
-          const id = v.id || v.dbId;
-          const { data, error } = await supabase.from("smr_vendors").update(payload).eq("id", id).select().single();
+        const rawId = v.id ?? v.dbId;
+        const isNumericId = rawId !== undefined && rawId !== null && /^\d+$/.test(String(rawId).trim());
+
+        if (isNumericId) {
+          const { data, error } = await supabase
+            .from("smr_vendors")
+            .update(payload)
+            .eq("id", Number(rawId))
+            .select()
+            .single();
           if (error) throw error;
           emitRealtimeEvent("smr_vendors", { eventType: "UPDATE", new: data });
           return { success: true, data } as unknown as T;
@@ -1048,7 +1074,7 @@ export const api = {
           const { data: existing } = await supabase
             .from("smr_vendors")
             .select("id")
-            .eq("vendor_code", vendorCode)
+            .ilike("vendor_code", vendorCode)
             .maybeSingle();
 
           if (existing) {
@@ -1515,19 +1541,45 @@ export const api = {
         }
       }
       if (path.startsWith("/manage/vendors/") || path === "/manage/vendors" || path === "/vendors") {
-        const idOrCode = path.startsWith("/manage/vendors/")
-          ? path.split("/").pop()
-          : (body?.id || body?.dbId || body?.vendor_code || body?.vendor_id);
+        const rawParam = path.startsWith("/manage/vendors/")
+          ? decodeURIComponent(path.split("/").pop() || "")
+          : String(body?.id || body?.dbId || body?.vendor_code || body?.vendor_id || "");
+        const idOrCode = rawParam.trim();
+        let vCode = String(body?.vendor_code || body?.vendor_id || "").trim();
+        let vName = String(body?.vendor_name || body?.name || "").trim();
+
         if (idOrCode) {
-          const isNum = /^\d+$/.test(String(idOrCode));
-          const query = isNum
-            ? supabase.from("smr_vendors").delete().eq("id", Number(idOrCode))
-            : supabase.from("smr_vendors").delete().eq("vendor_code", String(idOrCode));
-          const { error } = await query;
-          if (!error) {
-            emitRealtimeEvent("smr_vendors", { eventType: "DELETE" });
-            return { success: true } as unknown as T;
+          const isNum = /^\d+$/.test(idOrCode);
+          if (isNum && !vCode) {
+            const { data: vRow } = await supabase
+              .from("smr_vendors")
+              .select("vendor_code, vendor_name")
+              .eq("id", Number(idOrCode))
+              .maybeSingle();
+            if (vRow) {
+              vCode = String(vRow.vendor_code || "").trim();
+              vName = String(vRow.vendor_name || "").trim();
+            }
+          } else if (!isNum && !vCode) {
+            vCode = idOrCode;
           }
+
+          request("DELETE", path, { body }).catch(() => {});
+
+          if (isNum) {
+            await supabase.from("smr_vendors").delete().eq("id", Number(idOrCode));
+          }
+          if (vCode) {
+            await supabase.from("smr_vendors").delete().ilike("vendor_code", vCode);
+            await supabase.from("smr_vendor_allotments").delete().ilike("vendor_id", vCode);
+          }
+          if (vName) {
+            await supabase.from("smr_vendor_allotments").delete().ilike("vendor_name", vName);
+          }
+
+          emitRealtimeEvent("smr_vendors", { eventType: "DELETE" });
+          emitRealtimeEvent("smr_vendor_allotments", { eventType: "DELETE" });
+          return { success: true } as unknown as T;
         }
       }
       if (path === "/vendor/allot") {

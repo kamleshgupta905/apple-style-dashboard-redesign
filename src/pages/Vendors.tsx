@@ -158,8 +158,9 @@ export function Vendors() {
     (uni.data?.vendors || []).forEach((v) => {
       const rawId = String(v.vendor_id || v.vendor_code || "").trim();
       if (rawId && !DUMMY_CODES.has(rawId)) {
-        const matchedKey = findKeyCI(rawId) || rawId;
-        const cur = map.get(matchedKey) || blank(matchedKey, v.vendor_name || matchedKey);
+        const matchedKey = findKeyCI(rawId);
+        if (!matchedKey) return;
+        const cur = map.get(matchedKey)!;
         map.set(matchedKey, {
           ...cur,
           studies: num(v.assigned_projects),
@@ -176,10 +177,8 @@ export function Vendors() {
     realAllotments.forEach((a) => {
       const rawVid = String(a.vendor_id || "").trim();
       if (!rawVid) return;
-      const matchedKey = findKeyCI(rawVid) || rawVid;
-      if (!map.has(matchedKey)) {
-        map.set(matchedKey, blank(matchedKey, a.vendor_name || matchedKey));
-      }
+      const matchedKey = findKeyCI(rawVid);
+      if (!matchedKey) return;
       const item = map.get(matchedKey);
       if (item && item.studies === 0) {
         item.studies = realAllotments.filter(
@@ -188,9 +187,11 @@ export function Vendors() {
       }
     });
 
+    const activeAllotments = realAllotments.filter((a) => !!findKeyCI(String(a.vendor_id || "")));
+
     return {
       vendors: [...map.values()],
-      allotments: realAllotments,
+      allotments: activeAllotments,
       clients: (cl as any)?.data || [],
     };
   }, []);
@@ -219,9 +220,13 @@ export function Vendors() {
   };
 
   const removeVendor = async (v: VRow) => {
-    if (!(await confirm({ title: `Delete ${v.name}?`, message: `Supply partner ${v.name} (${v.code}) will be deleted.`, confirmLabel: "Delete", danger: true }))) return;
+    if (!(await confirm({ title: `Delete ${v.name}?`, message: `Supply partner ${v.name} (${v.code}) and all its study allotments will be permanently deleted.`, confirmLabel: "Delete", danger: true }))) return;
     try {
-      await api.del(`/manage/vendors/${v.dbId || v.code}`);
+      await api.del(`/manage/vendors/${encodeURIComponent(String(v.dbId || v.code))}`, {
+        id: v.dbId,
+        vendor_code: v.code,
+        vendor_name: v.name,
+      });
       toast("Vendor deleted");
       setOpen(null);
       q.reload();
