@@ -313,6 +313,9 @@ function normalizeLeadRow(l: any) {
     vendor_name: l.vendor_name || l.vendor_code || l.vendor || "Direct",
     ip_address: l.ip_address || l.ip || "—",
     country: l.country || "—",
+    device: l.device || "Desktop",
+    browser: l.browser || "—",
+    os: l.os || "—",
     reason: l.reason || "",
   };
 }
@@ -326,18 +329,25 @@ async function fetchMergedLeads(limit = 500): Promise<{ rows: any[]; supaOk: boo
   const gwRows = Array.isArray(gwRes?.data) ? gwRes!.data.map(normalizeLeadRow) : [];
 
   const mergedMap = new Map<string, any>();
+  const isGenericUid = (u: string) =>
+    !u || u === "[identifier]" || u === "[uid]" || u === "[respondent_id]" || u.startsWith("resp_");
+
   gwRows.forEach((l: any, idx: number) => {
     const uid = String(l.uid || "").toLowerCase().trim();
     const pid = String(l.project_id || "").toLowerCase().trim();
     const vc = String(l.vendor_code || "").toLowerCase().trim();
-    const key = uid ? `${uid}::${pid}::${vc}` : `gw-${l.id ?? idx}`;
+    const key = !isGenericUid(uid) && l.id == null
+      ? `${uid}::${pid}::${vc}`
+      : `gw-${l.id ?? idx}::${pid}`;
     mergedMap.set(key, l);
   });
   supaRows.forEach((l: any, idx: number) => {
     const uid = String(l.uid || "").toLowerCase().trim();
     const pid = String(l.project_id || "").toLowerCase().trim();
     const vc = String(l.vendor_code || "").toLowerCase().trim();
-    const key = uid ? `${uid}::${pid}::${vc}` : `supa-${l.id ?? idx}`;
+    const key = !isGenericUid(uid)
+      ? `supa::${uid}::${pid}::${vc}::${l.id ?? idx}`
+      : `supa-${l.id ?? idx}::${pid}`;
     mergedMap.set(key, l);
   });
 
@@ -721,18 +731,20 @@ export const api = {
       }
 
       if (path === "/reports/unified") {
-        const [prjRes, vndRes, cliRes, leadsRes, allotRes] = await Promise.all([
+        const [prjRes, vndRes, cliRes, leadsRes, allotRes, mktRes] = await Promise.all([
           fetchMergedProjects(),
           supabase.from("smr_vendors").select("*").order("id"),
           supabase.from("smr_clients").select("*").order("id"),
           fetchMergedLeads(5000),
           fetchMergedAllotments(),
+          request<{ data?: any[] }>("GET", "/zamplia").catch(() => null),
         ]);
 
         const projectsRaw = prjRes.rows || [];
         const vendorsRaw = vndRes.data || [];
         const clientsRaw = cliRes.data || [];
         const allotsRaw = allotRes.rows || [];
+        const mktRows = Array.isArray(mktRes?.data) ? mktRes!.data : [];
 
         const fromMs = params?.fromDate ? new Date(`${params.fromDate}T00:00:00`).getTime() : null;
         const toMs = params?.toDate ? new Date(`${params.toDate}T23:59:59.999`).getTime() : null;
@@ -751,14 +763,103 @@ export const api = {
             vendor_name: l.vendor_name || l.vendor_code || l.vendor || "Direct",
             ip_address: l.ip_address || l.ip || "—",
             country: l.country || "—",
+            device: l.device || "Desktop",
+            browser: l.browser || "—",
+            os: l.os || "—",
             reason: l.reason || "",
           }));
 
-        const projectCpiMap = new Map<string, number>();
-        projectsRaw.forEach((p: any) => {
-          projectCpiMap.set(String(p.project_id), Number(p.cpi) || 0);
+        // Marketplace lookup & count per client
+        const mktMap = new Map<string, any>();
+        const mktCountByClient = new Map<string, number>();
+        mktRows.forEach((m: any) => {
+          const sid = String(m.survey_id ?? m.SurveyId ?? m.surveyId ?? m.project_id ?? m.id ?? "").trim();
+          if (sid) mktMap.set(sid.toLowerCase(), m);
+          const mc = String(m.client_name ?? m.client ?? "").toLowerCase().trim();
+          if (mc) mktCountByClient.set(mc, (mktCountByClient.get(mc) || 0) + 1);
         });
 
+        const zampliaClient =
+          clientsRaw.find(
+            (c: any) =>
+              String(c.api_type || "").toLowerCase() === "zamplia" ||
+              String(c.client_name || "").toLowerCase().includes("zamplia"),
+          ) || null;
+        const clientById = new Map<number, any>();
+        const clientByCode = new Map<string, any>();
+        const clientByName = new Map<string, any>();
+        clientsRaw.forEach((c: any) => {
+          if (c.id != null) clientById.set(Number(c.id), c);
+          if (c.client_code) clientByCode.set(String(c.client_code).toLowerCase().trim(), c);
+          if (c.client_name) clientByName.set(String(c.client_name).toLowerCase().trim(), c);
+        });
+
+        // Build unified study records from DB projects + active allotments + traffic leads
+        const studySeedMap = new Map<string, any>();
+        projectsRaw.forEach((p: any) => {
+          const pid = String(p.project_id || p.id || "").trim();
+          if (pid) studySeedMap.set(pid.toLowerCase(), { ...p, project_id: pid });
+        });
+
+        const resolveStudyClient = (pid: string, seed?: any, leadSample?: any): { client_id?: number; client_name: string } => {
+          const m = mktMap.get(pid.toLowerCase());
+          const rawCid = seed?.client_id ?? m?.client_id ?? leadSample?.client_id;
+          const rawCname = String(seed?.client_name ?? m?.client_name ?? m?.client ?? leadSample?.client_name ?? "").trim();
+
+          if (rawCname && clientByName.has(rawCname.toLowerCase())) {
+            const matched = clientByName.get(rawCname.toLowerCase());
+            return { client_id: matched.id, client_name: matched.client_name };
+          }
+          if (rawCid != null && clientById.has(Number(rawCid))) {
+            const matched = clientById.get(Number(rawCid));
+            return { client_id: matched.id, client_name: matched.client_name };
+          }
+          if (rawCname) {
+            return { client_id: rawCid != null ? Number(rawCid) : undefined, client_name: rawCname };
+          }
+          if (/^\d{8,12}$/.test(pid) && zampliaClient) {
+            return { client_id: zampliaClient.id, client_name: zampliaClient.client_name };
+          }
+          return { client_name: "Direct / In-house" };
+        };
+
+        allotsRaw.forEach((a: any) => {
+          const pid = String(a.project_id || "").trim();
+          if (!pid) return;
+          const k = pid.toLowerCase();
+          if (!studySeedMap.has(k)) {
+            const m = mktMap.get(k);
+            studySeedMap.set(k, {
+              project_id: pid,
+              project_name: m?.survey_name || m?.name || `Study #${pid}`,
+              cpi: Number(m?.cpi ?? 0) || Number(((Number(a.vendor_cpi) || 0) / 0.7).toFixed(2)),
+              status: a.status || m?.status || "Live",
+              client_id: m?.client_id,
+              client_name: m?.client_name || m?.client,
+              created_at: a.created_at,
+            });
+          }
+        });
+
+        leads.forEach((l: any) => {
+          const pid = String(l.project_id || "").trim();
+          if (!pid) return;
+          const k = pid.toLowerCase();
+          if (!studySeedMap.has(k)) {
+            const m = mktMap.get(k);
+            studySeedMap.set(k, {
+              project_id: pid,
+              project_name: m?.survey_name || m?.name || l.project_name || `Study #${pid}`,
+              cpi: Number(m?.cpi ?? l.cpi ?? 0),
+              status: m?.status || "Live",
+              client_id: m?.client_id ?? l.client_id,
+              client_name: m?.client_name ?? m?.client ?? l.client_name,
+              created_at: l.created_at,
+            });
+          }
+        });
+
+        const projectCpiMap = new Map<string, number>();
         const allotCpiMap = new Map<string, number>();
         allotsRaw.forEach((a: any) => {
           allotCpiMap.set(
@@ -767,39 +868,130 @@ export const api = {
           );
         });
 
-        const projects = projectsRaw.map((p: any) => {
-          const pLeads = leads.filter((l: any) => String(l.project_id) === String(p.project_id));
-          const clicks = pLeads.length || (!fromMs && !toMs ? Number(p.total_clicks) || 0 : 0);
-          const completes = pLeads.filter((l: any) => isCompleteSt(l.status)).length || (!fromMs && !toMs ? Number(p.total_completes) || 0 : 0);
-          const terminates = pLeads.filter((l: any) => isTerminateSt(l.status)).length;
-          const overquota = pLeads.filter((l: any) => isOverquotaSt(l.status)).length;
-          const conv = clicks > 0 ? Number(((completes / clicks) * 100).toFixed(1)) : 0;
-          const revenue = Number((completes * (Number(p.cpi) || 0)).toFixed(2));
-          return {
-            ...p,
-            total_clicks: clicks,
-            total_completes: completes,
-            total_terminates: terminates,
-            total_overquota: overquota,
-            conversion_rate: conv,
-            total_revenue: revenue,
-          };
-        });
+        const projects = Array.from(studySeedMap.values())
+          .map((p: any) => {
+            const pid = String(p.project_id);
+            const pidLow = pid.toLowerCase();
+            const pLeads = leads.filter((l: any) => String(l.project_id || "").toLowerCase() === pidLow);
+            const pAllots = allotsRaw.filter((a: any) => String(a.project_id || "").toLowerCase() === pidLow);
+            const resolvedCli = resolveStudyClient(pid, p, pLeads[0]);
+            const m = mktMap.get(pidLow);
+
+            const clicks = pLeads.length || (!fromMs && !toMs ? Number(p.total_clicks) || 0 : 0);
+            const completes =
+              pLeads.filter((l: any) => isCompleteSt(l.status)).length ||
+              (!fromMs && !toMs ? Math.max(Number(p.total_completes) || 0, pAllots.reduce((s: number, a: any) => s + (Number(a.complete_count) || 0), 0)) : 0);
+            const terminates = pLeads.filter((l: any) => isTerminateSt(l.status)).length;
+            const overquota = pLeads.filter((l: any) => isOverquotaSt(l.status)).length;
+            const security = pLeads.filter((l: any) => isSecuritySt(l.status)).length;
+            const conv = clicks > 0 ? Number(((completes / clicks) * 100).toFixed(1)) : 0;
+            const cpiVal = Number(p.cpi ?? m?.cpi ?? 0);
+            projectCpiMap.set(pid, cpiVal);
+            const revenue = Number((completes * cpiVal).toFixed(2));
+
+            // Vendors used / allotted on this study
+            const vMap = new Map<string, any>();
+            pAllots.forEach((a: any) => {
+              const vc = String(a.vendor_id || "").trim();
+              if (!vc) return;
+              vMap.set(vc.toLowerCase(), {
+                vendor_code: vc,
+                vendor_name: a.vendor_name || vc,
+                allotted: true,
+                quota_limit: Number(a.quota_limit) || 0,
+                vendor_cpi: Number(a.vendor_cpi) || 0,
+                clicks: 0,
+                completes: Number(a.complete_count) || 0,
+                terminates: 0,
+                security: 0,
+                last_activity: a.updated_at || a.created_at || null,
+              });
+            });
+            pLeads.forEach((l: any) => {
+              const vc = String(l.vendor_code || "Direct").trim();
+              const k = vc.toLowerCase();
+              const cur = vMap.get(k) || {
+                vendor_code: vc,
+                vendor_name: l.vendor_name || vc,
+                allotted: false,
+                quota_limit: 0,
+                vendor_cpi: 0,
+                clicks: 0,
+                completes: 0,
+                terminates: 0,
+                security: 0,
+                last_activity: null,
+              };
+              cur.clicks += 1;
+              if (isCompleteSt(l.status)) cur.completes += 1;
+              if (isTerminateSt(l.status)) cur.terminates += 1;
+              if (isSecuritySt(l.status)) cur.security += 1;
+              if (l.created_at && (!cur.last_activity || Date.parse(l.created_at) > Date.parse(cur.last_activity))) {
+                cur.last_activity = l.created_at;
+              }
+              vMap.set(k, cur);
+            });
+
+            const devices_used: Record<string, number> = {};
+            let lastActivity = p.updated_at || p.created_at || null;
+            pLeads.forEach((l: any) => {
+              const dev = String(l.device || "Desktop").trim() || "Desktop";
+              devices_used[dev] = (devices_used[dev] || 0) + 1;
+              if (l.created_at && (!lastActivity || Date.parse(l.created_at) > Date.parse(lastActivity))) {
+                lastActivity = l.created_at;
+              }
+            });
+
+            return {
+              ...p,
+              project_id: pid,
+              project_name: p.project_name && !p.project_name.startsWith("Study #") ? p.project_name : m?.survey_name || m?.name || p.project_name || `Study #${pid}`,
+              client_id: resolvedCli.client_id ?? p.client_id,
+              client_name: resolvedCli.client_name,
+              cpi: cpiVal,
+              total_clicks: clicks,
+              total_completes: completes,
+              total_terminates: terminates,
+              total_overquota: overquota,
+              total_security: security,
+              conversion_rate: conv,
+              total_revenue: revenue,
+              last_activity: lastActivity,
+              vendors_used: Array.from(vMap.values()),
+              devices_used,
+            };
+          })
+          .sort((a: any, b: any) => (b.total_clicks || 0) - (a.total_clicks || 0) || Date.parse(b.last_activity || "") - Date.parse(a.last_activity || ""));
 
         const clients = clientsRaw.map((c: any) => {
           const cProjects = projects.filter(
             (p: any) =>
-              (p.client_id && Number(p.client_id) === Number(c.id)) ||
-              (p.client_name && c.client_name && p.client_name.toLowerCase() === c.client_name.toLowerCase()),
+              (p.client_id != null && Number(p.client_id) === Number(c.id)) ||
+              (p.client_name && c.client_name && p.client_name.toLowerCase().trim() === c.client_name.toLowerCase().trim()) ||
+              (p.client_name && c.client_code && p.client_name.toLowerCase().trim() === c.client_code.toLowerCase().trim()),
           );
+          const mktCount =
+            mktCountByClient.get(String(c.client_name || "").toLowerCase().trim()) ||
+            mktCountByClient.get(String(c.client_code || "").toLowerCase().trim()) ||
+            0;
+          let lastActivity: string | null = c.updated_at || c.created_at || null;
+          cProjects.forEach((p: any) => {
+            if (p.last_activity && (!lastActivity || Date.parse(p.last_activity) > Date.parse(lastActivity))) {
+              lastActivity = p.last_activity;
+            }
+          });
           return {
             ...c,
             total_projects: cProjects.length,
+            marketplace_studies: mktCount,
             total_clicks: cProjects.reduce((s: number, p: any) => s + (Number(p.total_clicks) || 0), 0),
             total_completes: cProjects.reduce((s: number, p: any) => s + (Number(p.total_completes) || 0), 0),
             total_terminates: cProjects.reduce((s: number, p: any) => s + (Number(p.total_terminates) || 0), 0),
             total_overquota: cProjects.reduce((s: number, p: any) => s + (Number(p.total_overquota) || 0), 0),
+            total_security: cProjects.reduce((s: number, p: any) => s + (Number(p.total_security) || 0), 0),
             total_revenue: Number(cProjects.reduce((s: number, p: any) => s + (Number(p.total_revenue) || 0), 0).toFixed(2)),
+            last_activity: lastActivity,
+            studies: cProjects,
           };
         });
 

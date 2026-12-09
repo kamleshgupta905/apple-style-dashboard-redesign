@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Download } from "lucide-react";
+import { ChevronRight, Download, Eye, Globe, Laptop, Layers, Users } from "lucide-react";
 import {
   api,
   isCompleteSt,
@@ -62,6 +62,10 @@ export function Reports() {
   const [search, setSearch] = useState("");
   const [drill, setDrill] = useState<DrillState | null>(null);
   const [drillSearch, setDrillSearch] = useState("");
+  const [detailClient, setDetailClient] = useState<any | null>(null);
+  const [clientTab, setClientTab] = useState<"studies" | "usage" | "sessions">("studies");
+  const [clientDetailSearch, setClientDetailSearch] = useState("");
+  const [detailStudy, setDetailStudy] = useState<any | null>(null);
 
   const q = useQuery(
     async () =>
@@ -251,13 +255,17 @@ export function Reports() {
       entityLeads = scopedLeads.filter((l) => String(l.project_id) === String(item.project_id));
     } else if (scope === "client") {
       entityTitle = item.client_name || item.client_code;
-      const cProjects = scopedProjects.filter(
-        (p) =>
-          (p.client_id && Number(p.client_id) === Number(item.id)) ||
-          (p.client_name && item.client_name && p.client_name.toLowerCase() === item.client_name.toLowerCase()),
-      );
-      const pidSet = new Set(cProjects.map((p) => String(p.project_id)));
-      entityLeads = scopedLeads.filter((l) => pidSet.has(String(l.project_id)));
+      const cProjects =
+        Array.isArray(item.studies) && item.studies.length > 0
+          ? item.studies
+          : scopedProjects.filter(
+              (p) =>
+                (p.client_id != null && Number(p.client_id) === Number(item.id)) ||
+                (p.client_name && item.client_name && p.client_name.toLowerCase().trim() === item.client_name.toLowerCase().trim()) ||
+                (p.client_name && item.client_code && p.client_name.toLowerCase().trim() === item.client_code.toLowerCase().trim()),
+            );
+      const pidSet = new Set(cProjects.map((p: any) => String(p.project_id).toLowerCase()));
+      entityLeads = scopedLeads.filter((l) => pidSet.has(String(l.project_id).toLowerCase()));
     } else {
       entityTitle = item.vendor_name || item.vendor_id;
       const vCodeLower = normKey(item.vendor_id || item.vendor_code || item.id);
@@ -368,6 +376,24 @@ export function Reports() {
       render: (p) => <span className="font-semibold tabular-nums">{money(p.total_revenue)}</span>,
     },
     { key: "status", header: "Status", render: (p) => <StatusBadge status={p.status} /> },
+    {
+      key: "detail",
+      header: "",
+      align: "right",
+      render: (p) => (
+        <Button
+          size="sm"
+          variant="ghost"
+          icon={<Eye size={13} />}
+          onClick={(e) => {
+            e.stopPropagation();
+            setDetailStudy(p);
+          }}
+        >
+          Details
+        </Button>
+      ),
+    },
   ];
 
   const cCols: Column<any>[] = [
@@ -377,12 +403,25 @@ export function Reports() {
       primary: true,
       render: (c) => (
         <div>
-          <p className="font-semibold">{c.client_name}</p>
-          <p className="font-mono text-[12px] text-ink-3">{c.client_code}</p>
+          <p className="font-semibold text-ink">{c.client_name}</p>
+          <p className="font-mono text-[12px] text-ink-3">
+            {c.client_code}
+            {num(c.marketplace_studies) > 0 ? ` · ${num(c.marketplace_studies)} live in Marketplace` : ""}
+          </p>
         </div>
       ),
     },
-    { key: "p", header: "Studies", align: "right", render: (c) => num(c.total_projects) },
+    {
+      key: "p",
+      header: "Studies",
+      align: "right",
+      sortValue: (c) => num(c.total_projects),
+      render: (c) => (
+        <span className="font-medium tabular-nums">
+          {num(c.total_projects)}
+        </span>
+      ),
+    },
     {
       key: "clicks",
       header: "Clicks",
@@ -417,6 +456,36 @@ export function Reports() {
       align: "right",
       sortValue: (c) => num(c.total_revenue),
       render: (c) => <span className="font-semibold tabular-nums">{money(c.total_revenue)}</span>,
+    },
+    {
+      key: "upd",
+      header: "Last Update",
+      hideMobile: true,
+      render: (c) => (
+        <span className="text-[12px] text-ink-3 tabular-nums">
+          {c.last_activity ? formatDate(c.last_activity) : "—"}
+        </span>
+      ),
+    },
+    {
+      key: "act",
+      header: "Breakdown",
+      align: "right",
+      render: (c) => (
+        <Button
+          size="sm"
+          variant="secondary"
+          icon={<ChevronRight size={13} />}
+          onClick={(e) => {
+            e.stopPropagation();
+            setClientTab("studies");
+            setClientDetailSearch("");
+            setDetailClient(c);
+          }}
+        >
+          Details
+        </Button>
+      ),
     },
   ];
 
@@ -485,11 +554,101 @@ export function Reports() {
       ),
     },
     { key: "v", header: "Vendor", render: (l) => <span className="font-mono text-[12px]">{l.vendor_name || l.vendor_code || "—"}</span> },
+    { key: "dev", header: "Device", hideMobile: true, render: (l: any) => <span className="text-[12px] text-ink-2">{l.device || "Desktop"}</span> },
     { key: "c", header: "Country", hideMobile: true, render: (l) => l.country || "—" },
     { key: "ip", header: "IP", hideMobile: true, render: (l) => <span className="font-mono text-[12px] text-ink-3">{l.ip_address || "—"}</span> },
     { key: "s", header: "Status", render: (l) => <StatusBadge status={l.status} /> },
     { key: "r", header: "Reason", hideMobile: true, render: (l) => <span className="block max-w-[160px] truncate text-[12px] text-ink-3">{l.reason || "—"}</span> },
   ];
+
+  // Computed inside-detail data for selected Client modal
+  const clientInside = useMemo(() => {
+    if (!detailClient) return null;
+    const cStudies: any[] =
+      Array.isArray(detailClient.studies) && detailClient.studies.length > 0
+        ? detailClient.studies
+        : scopedProjects.filter(
+            (p) =>
+              (p.client_id != null && Number(p.client_id) === Number(detailClient.id)) ||
+              (p.client_name &&
+                detailClient.client_name &&
+                p.client_name.toLowerCase().trim() === detailClient.client_name.toLowerCase().trim()) ||
+              (p.client_name &&
+                detailClient.client_code &&
+                p.client_name.toLowerCase().trim() === detailClient.client_code.toLowerCase().trim()),
+          );
+    const pidSet = new Set(cStudies.map((s) => String(s.project_id).toLowerCase()));
+    const cLeads = scopedLeads.filter((l) => pidSet.has(String(l.project_id).toLowerCase()));
+
+    // Aggregate vendors, devices, countries used across this client
+    const vendorMap = new Map<string, any>();
+    const deviceMap = new Map<string, number>();
+    const countryMap = new Map<string, number>();
+
+    cStudies.forEach((s) => {
+      (s.vendors_used || []).forEach((v: any) => {
+        const k = String(v.vendor_code || v.vendor_name || "Direct").toLowerCase();
+        const cur = vendorMap.get(k) || {
+          vendor_code: v.vendor_code,
+          vendor_name: v.vendor_name || v.vendor_code,
+          studies: 0,
+          clicks: 0,
+          completes: 0,
+          terminates: 0,
+          security: 0,
+          allotted: false,
+          last_activity: null as string | null,
+        };
+        cur.studies += 1;
+        cur.clicks += num(v.clicks);
+        cur.completes += num(v.completes);
+        cur.terminates += num(v.terminates);
+        cur.security += num(v.security);
+        if (v.allotted) cur.allotted = true;
+        if (v.last_activity && (!cur.last_activity || Date.parse(v.last_activity) > Date.parse(cur.last_activity))) {
+          cur.last_activity = v.last_activity;
+        }
+        vendorMap.set(k, cur);
+      });
+    });
+
+    cLeads.forEach((l: any) => {
+      const dev = String(l.device || "Desktop").trim() || "Desktop";
+      deviceMap.set(dev, (deviceMap.get(dev) || 0) + 1);
+      const cnt = String(l.country || "—").trim() || "—";
+      countryMap.set(cnt, (countryMap.get(cnt) || 0) + 1);
+    });
+
+    const term = clientDetailSearch.toLowerCase().trim();
+    const filteredStudies = term
+      ? cStudies.filter((s) =>
+          JSON.stringify([s.project_id, s.project_name, s.vendors_used]).toLowerCase().includes(term),
+        )
+      : cStudies;
+    const filteredLeads = term
+      ? cLeads.filter((l) =>
+          JSON.stringify([l.uid, l.project_id, l.project_name, l.vendor_code, l.vendor_name, l.ip_address, l.country, l.status, l.reason])
+            .toLowerCase()
+            .includes(term),
+        )
+      : cLeads;
+
+    return {
+      studies: filteredStudies,
+      allStudiesCount: cStudies.length,
+      leads: filteredLeads,
+      allLeadsCount: cLeads.length,
+      vendors: Array.from(vendorMap.values()).sort((a, b) => b.clicks - a.clicks),
+      devices: Array.from(deviceMap.entries()).sort((a, b) => b[1] - a[1]),
+      countries: Array.from(countryMap.entries()).sort((a, b) => b[1] - a[1]),
+    };
+  }, [detailClient, scopedProjects, scopedLeads, clientDetailSearch]);
+
+  const studyDetailLeads = useMemo(() => {
+    if (!detailStudy) return [];
+    const pidLow = String(detailStudy.project_id || "").toLowerCase();
+    return scopedLeads.filter((l) => String(l.project_id || "").toLowerCase() === pidLow);
+  }, [detailStudy, scopedLeads]);
 
   const exportCurrent = () => {
     if (tab === "projects")
@@ -620,9 +779,413 @@ export function Reports() {
         </div>
       </div>
 
-      {tab === "projects" && <DataTable columns={pCols} rows={projects} rowKey={(p) => p.project_id} loading={q.loading} empty={<EmptyState title="No studies" />} />}
-      {tab === "clients" && !isVendor && <DataTable columns={cCols} rows={clients} rowKey={(c) => c.client_code} loading={q.loading} empty={<EmptyState title="No clients" />} />}
+      {tab === "projects" && (
+        <DataTable
+          columns={pCols}
+          rows={projects}
+          rowKey={(p) => p.project_id}
+          loading={q.loading}
+          onRowClick={(p) => setDetailStudy(p)}
+          empty={<EmptyState title="No studies" />}
+        />
+      )}
+      {tab === "clients" && !isVendor && (
+        <DataTable
+          columns={cCols}
+          rows={clients}
+          rowKey={(c) => c.client_code || c.id}
+          loading={q.loading}
+          onRowClick={(c) => {
+            setClientTab("studies");
+            setClientDetailSearch("");
+            setDetailClient(c);
+          }}
+          empty={<EmptyState title="No clients" />}
+        />
+      )}
       {tab === "vendors" && <DataTable columns={vCols} rows={vendors} rowKey={(v) => v.vendor_id} loading={q.loading} empty={<EmptyState title="No vendor activity" />} />}
+
+      {/* Client Inside Detail Modal (Studies, Vendors/Devices Used, Live Sessions) */}
+      <Modal
+        open={!!detailClient}
+        onClose={() => setDetailClient(null)}
+        size="xl"
+        title={detailClient ? `${detailClient.client_name} (${detailClient.client_code})` : ""}
+        subtitle={
+          detailClient
+            ? `${num(detailClient.total_projects)} tracked studies · ${num(detailClient.marketplace_studies)} live in Marketplace · Last update: ${detailClient.last_activity ? formatDate(detailClient.last_activity) : "—"}`
+            : ""
+        }
+        footer={
+          <div className="flex w-full items-center justify-between gap-3">
+            <span className="text-[12px] text-ink-3">
+              Click any metric count or study to inspect respondent sessions
+            </span>
+            <div className="flex items-center gap-2">
+              {clientInside && clientInside.leads.length > 0 && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  icon={<Download size={14} />}
+                  onClick={() =>
+                    exportCSV(
+                      `client-${detailClient?.client_code || "detail"}-sessions`,
+                      ["Time", "UID", "Study ID", "Study Name", "Vendor", "Device", "Country", "IP", "Status", "Reason"],
+                      clientInside.leads.map((l: any) => [
+                        l.created_at,
+                        l.uid,
+                        l.project_id,
+                        l.project_name,
+                        l.vendor_name || l.vendor_code,
+                        l.device || "Desktop",
+                        l.country,
+                        l.ip_address,
+                        l.status,
+                        l.reason,
+                      ]),
+                    )
+                  }
+                >
+                  Export Sessions
+                </Button>
+              )}
+              <Button size="sm" onClick={() => setDetailClient(null)}>
+                Close
+              </Button>
+            </div>
+          </div>
+        }
+      >
+        {detailClient && clientInside && (
+          <div className="space-y-4">
+            {/* Client Summary Strip */}
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-6">
+              <div className="rounded-xl border border-line bg-fill/40 px-3 py-2.5">
+                <p className="text-[11px] font-medium text-ink-3">Studies</p>
+                <p className="mt-0.5 text-[18px] font-bold tabular-nums text-ink">{num(detailClient.total_projects)}</p>
+              </div>
+              <div className="rounded-xl border border-line bg-fill/40 px-3 py-2.5">
+                <p className="text-[11px] font-medium text-ink-3">Clicks</p>
+                <p className="mt-0.5 text-[18px] font-bold tabular-nums text-ink">{num(detailClient.total_clicks)}</p>
+              </div>
+              <div className="rounded-xl border border-line bg-fill/40 px-3 py-2.5">
+                <p className="text-[11px] font-medium text-ink-3">Completes</p>
+                <p className="mt-0.5 text-[18px] font-bold tabular-nums text-green">{num(detailClient.total_completes)}</p>
+              </div>
+              <div className="rounded-xl border border-line bg-fill/40 px-3 py-2.5">
+                <p className="text-[11px] font-medium text-ink-3">Term. / OQ</p>
+                <p className="mt-0.5 text-[18px] font-bold tabular-nums text-red">
+                  {num(detailClient.total_terminates)} / {num(detailClient.total_overquota)}
+                </p>
+              </div>
+              <div className="rounded-xl border border-line bg-fill/40 px-3 py-2.5">
+                <p className="text-[11px] font-medium text-ink-3">Security</p>
+                <p className="mt-0.5 text-[18px] font-bold tabular-nums text-orange">{num(detailClient.total_security)}</p>
+              </div>
+              <div className="rounded-xl border border-line bg-fill/40 px-3 py-2.5">
+                <p className="text-[11px] font-medium text-ink-3">Revenue</p>
+                <p className="mt-0.5 text-[18px] font-bold tabular-nums text-ink">{money(detailClient.total_revenue)}</p>
+              </div>
+            </div>
+
+            {/* Inner Tabs & Search */}
+            <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+              <Segmented
+                value={clientTab}
+                onChange={setClientTab}
+                options={[
+                  { value: "studies", label: "Studies Breakdown", count: clientInside.allStudiesCount },
+                  { value: "usage", label: "Vendors & Devices Used", count: clientInside.vendors.length },
+                  { value: "sessions", label: "Session Logs", count: clientInside.allLeadsCount },
+                ]}
+              />
+              {clientTab !== "usage" && (
+                <SearchInput
+                  value={clientDetailSearch}
+                  onChange={setClientDetailSearch}
+                  placeholder={clientTab === "studies" ? "Search study or vendor..." : "Search UID, vendor, IP..."}
+                  className="sm:w-60"
+                />
+              )}
+            </div>
+
+            {/* Tab 1: Studies Breakdown */}
+            {clientTab === "studies" && (
+              <DataTable
+                columns={[
+                  {
+                    key: "study",
+                    header: "Study",
+                    primary: true,
+                    render: (s: any) => (
+                      <div className="min-w-0">
+                        <p className="max-w-[220px] truncate font-semibold text-ink">{s.project_name}</p>
+                        <p className="font-mono text-[11px] text-ink-3">
+                          #{s.project_id} · CPI {money(s.cpi)}
+                        </p>
+                      </div>
+                    ),
+                  },
+                  {
+                    key: "clicks",
+                    header: "Clicks",
+                    align: "right",
+                    sortValue: (s: any) => num(s.total_clicks),
+                    render: (s: any) => (
+                      <MetricBtn value={num(s.total_clicks)} onClick={() => openDrill("project", s, "clicks", num(s.total_clicks))} />
+                    ),
+                  },
+                  {
+                    key: "comp",
+                    header: "Comp.",
+                    align: "right",
+                    sortValue: (s: any) => num(s.total_completes),
+                    render: (s: any) => (
+                      <MetricBtn value={num(s.total_completes)} bold tone="text-green" onClick={() => openDrill("project", s, "completes", num(s.total_completes))} />
+                    ),
+                  },
+                  {
+                    key: "term",
+                    header: "Term.",
+                    align: "right",
+                    sortValue: (s: any) => num(s.total_terminates),
+                    render: (s: any) => (
+                      <MetricBtn value={num(s.total_terminates)} tone="text-red" onClick={() => openDrill("project", s, "terminates", num(s.total_terminates))} />
+                    ),
+                  },
+                  {
+                    key: "vendors",
+                    header: "Vendors Used",
+                    render: (s: any) =>
+                      (s.vendors_used || []).length > 0 ? (
+                        <div className="flex flex-wrap gap-1 max-w-[220px]">
+                          {(s.vendors_used || []).slice(0, 3).map((v: any) => (
+                            <Badge key={v.vendor_code} tone={v.clicks > 0 ? "blue" : "gray"}>
+                              {v.vendor_name} ({v.clicks})
+                            </Badge>
+                          ))}
+                          {(s.vendors_used || []).length > 3 && (
+                            <Badge tone="gray">+{(s.vendors_used || []).length - 3}</Badge>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="text-[12px] text-ink-3">—</span>
+                      ),
+                  },
+                  {
+                    key: "upd",
+                    header: "Last Update",
+                    hideMobile: true,
+                    render: (s: any) => (
+                      <span className="text-[12px] text-ink-3 tabular-nums">
+                        {s.last_activity ? formatDate(s.last_activity) : "—"}
+                      </span>
+                    ),
+                  },
+                  { key: "status", header: "Status", render: (s: any) => <StatusBadge status={s.status} /> },
+                ]}
+                rows={clientInside.studies}
+                rowKey={(s: any) => s.project_id}
+                pageSize={10}
+                onRowClick={(s: any) => setDetailStudy(s)}
+                empty={
+                  <EmptyState
+                    title="No study traffic or allotments yet"
+                    message={
+                      num(detailClient.marketplace_studies) > 0
+                        ? `${detailClient.client_name} has ${num(detailClient.marketplace_studies)} live studies in Surveys Marketplace, with 0 clicks/allotments recorded yet.`
+                        : "No studies or respondent clicks have been routed for this client yet."
+                    }
+                  />
+                }
+              />
+            )}
+
+            {/* Tab 2: Vendors, Devices & Countries Used */}
+            {clientTab === "usage" && (
+              <div className="space-y-4">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="rounded-2xl border border-line bg-fill/30 p-4">
+                    <div className="mb-2.5 flex items-center gap-2 text-[13px] font-semibold text-ink">
+                      <Laptop size={15} className="text-accent" />
+                      <span>Devices Used</span>
+                    </div>
+                    {clientInside.devices.length === 0 ? (
+                      <p className="text-[12.5px] text-ink-3">No device traffic recorded yet.</p>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {clientInside.devices.map(([dev, cnt]) => (
+                          <div key={dev} className="flex items-center justify-between text-[13px]">
+                            <span className="text-ink-2">{dev}</span>
+                            <Badge tone="gray">{cnt} sessions</Badge>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  <div className="rounded-2xl border border-line bg-fill/30 p-4">
+                    <div className="mb-2.5 flex items-center gap-2 text-[13px] font-semibold text-ink">
+                      <Globe size={15} className="text-accent" />
+                      <span>Countries Used</span>
+                    </div>
+                    {clientInside.countries.length === 0 ? (
+                      <p className="text-[12.5px] text-ink-3">No country traffic recorded yet.</p>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {clientInside.countries.slice(0, 6).map(([cntry, cnt]) => (
+                          <div key={cntry} className="flex items-center justify-between text-[13px]">
+                            <span className="text-ink-2">{cntry}</span>
+                            <Badge tone="gray">{cnt} sessions</Badge>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="mb-2 flex items-center gap-2 text-[13px] font-semibold text-ink">
+                    <Users size={15} className="text-accent" />
+                    <span>Supply Partners / Vendors Used</span>
+                  </div>
+                  <DataTable
+                    columns={[
+                      {
+                        key: "v",
+                        header: "Vendor",
+                        primary: true,
+                        render: (v: any) => (
+                          <div>
+                            <p className="font-semibold text-ink">{v.vendor_name}</p>
+                            <p className="font-mono text-[11px] text-ink-3">{v.vendor_code}</p>
+                          </div>
+                        ),
+                      },
+                      { key: "st", header: "Studies", align: "right", render: (v: any) => v.studies },
+                      { key: "cl", header: "Clicks", align: "right", render: (v: any) => v.clicks },
+                      { key: "cp", header: "Completes", align: "right", render: (v: any) => <span className="font-semibold text-green">{v.completes}</span> },
+                      { key: "tm", header: "Term.", align: "right", render: (v: any) => <span className="text-red">{v.terminates}</span> },
+                      { key: "sc", header: "Security", align: "right", render: (v: any) => <span className="text-orange">{v.security}</span> },
+                      {
+                        key: "upd",
+                        header: "Last Update",
+                        hideMobile: true,
+                        render: (v: any) => (
+                          <span className="text-[12px] text-ink-3 tabular-nums">
+                            {v.last_activity ? formatDate(v.last_activity) : "—"}
+                          </span>
+                        ),
+                      },
+                    ]}
+                    rows={clientInside.vendors}
+                    rowKey={(v: any) => v.vendor_code}
+                    pageSize={10}
+                    empty={<EmptyState title="No vendors used yet" message="Assign a Marketplace or My Studies campaign to a vendor to track vendor usage here." />}
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* Tab 3: Session Logs */}
+            {clientTab === "sessions" && (
+              <DataTable
+                columns={drillCols}
+                rows={clientInside.leads}
+                rowKey={(l: any) => `${l.id}-${l.project_id}-${l.created_at}`}
+                pageSize={10}
+                empty={<EmptyState title="No respondent sessions" message="No clicks or redirects have been logged for this client in the selected date range." />}
+              />
+            )}
+          </div>
+        )}
+      </Modal>
+
+      {/* Study Inside Detail Modal (Vendors & Sessions Used on a Study) */}
+      <Modal
+        open={!!detailStudy}
+        onClose={() => setDetailStudy(null)}
+        size="xl"
+        title={detailStudy ? `${detailStudy.project_name} (#${detailStudy.project_id})` : ""}
+        subtitle={
+          detailStudy
+            ? `Client: ${detailStudy.client_name || "Direct"} · CPI ${money(detailStudy.cpi)} · Last Update: ${detailStudy.last_activity ? formatDate(detailStudy.last_activity) : "—"}`
+            : ""
+        }
+        footer={
+          <Button size="sm" onClick={() => setDetailStudy(null)}>
+            Close
+          </Button>
+        }
+      >
+        {detailStudy && (
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
+              <div className="rounded-xl border border-line bg-fill/40 px-3 py-2.5">
+                <p className="text-[11px] font-medium text-ink-3">Clicks</p>
+                <p className="mt-0.5 text-[18px] font-bold tabular-nums">{num(detailStudy.total_clicks)}</p>
+              </div>
+              <div className="rounded-xl border border-line bg-fill/40 px-3 py-2.5">
+                <p className="text-[11px] font-medium text-ink-3">Completes</p>
+                <p className="mt-0.5 text-[18px] font-bold tabular-nums text-green">{num(detailStudy.total_completes)}</p>
+              </div>
+              <div className="rounded-xl border border-line bg-fill/40 px-3 py-2.5">
+                <p className="text-[11px] font-medium text-ink-3">Terminates</p>
+                <p className="mt-0.5 text-[18px] font-bold tabular-nums text-red">{num(detailStudy.total_terminates)}</p>
+              </div>
+              <div className="rounded-xl border border-line bg-fill/40 px-3 py-2.5">
+                <p className="text-[11px] font-medium text-ink-3">Security</p>
+                <p className="mt-0.5 text-[18px] font-bold tabular-nums text-orange">{num(detailStudy.total_security)}</p>
+              </div>
+              <div className="rounded-xl border border-line bg-fill/40 px-3 py-2.5">
+                <p className="text-[11px] font-medium text-ink-3">Revenue</p>
+                <p className="mt-0.5 text-[18px] font-bold tabular-nums">{money(detailStudy.total_revenue)}</p>
+              </div>
+            </div>
+
+            <div>
+              <div className="mb-2 flex items-center gap-2 text-[13px] font-semibold text-ink">
+                <Layers size={15} className="text-accent" />
+                <span>Vendors & Allotments Used ({(detailStudy.vendors_used || []).length})</span>
+              </div>
+              <DataTable
+                columns={[
+                  {
+                    key: "v",
+                    header: "Vendor",
+                    primary: true,
+                    render: (v: any) => (
+                      <div>
+                        <p className="font-semibold text-ink">{v.vendor_name}</p>
+                        <p className="font-mono text-[11px] text-ink-3">{v.vendor_code}</p>
+                      </div>
+                    ),
+                  },
+                  { key: "al", header: "Allotted", render: (v: any) => <Badge tone={v.allotted ? "green" : "gray"}>{v.allotted ? `Yes (Quota ${v.quota_limit})` : "Direct Traffic"}</Badge> },
+                  { key: "cl", header: "Clicks", align: "right", render: (v: any) => v.clicks },
+                  { key: "cp", header: "Completes", align: "right", render: (v: any) => <span className="font-semibold text-green">{v.completes}</span> },
+                  { key: "tm", header: "Term.", align: "right", render: (v: any) => <span className="text-red">{v.terminates}</span> },
+                  { key: "upd", header: "Last Update", hideMobile: true, render: (v: any) => <span className="text-[12px] text-ink-3 tabular-nums">{v.last_activity ? formatDate(v.last_activity) : "—"}</span> },
+                ]}
+                rows={detailStudy.vendors_used || []}
+                rowKey={(v: any) => v.vendor_code}
+                pageSize={5}
+                empty={<EmptyState title="No vendor breakdown yet" />}
+              />
+            </div>
+
+            <div>
+              <p className="mb-2 text-[13px] font-semibold text-ink">Respondent Click Logs ({studyDetailLeads.length})</p>
+              <DataTable
+                columns={drillCols}
+                rows={studyDetailLeads}
+                rowKey={(l: any) => `${l.id}-${l.created_at}`}
+                pageSize={8}
+                empty={<EmptyState title="No click logs for this study" />}
+              />
+            </div>
+          </div>
+        )}
+      </Modal>
 
       <Modal
         open={!!drill}

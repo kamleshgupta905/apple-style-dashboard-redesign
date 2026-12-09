@@ -5667,6 +5667,9 @@ if ($normalizedRoute === 'leads' || str_starts_with($normalizedRoute, 'leads') |
             $hasUid = in_array('uid', $leadCols, true);
             $hasIp = in_array('ip_address', $leadCols, true);
             $hasCountry = in_array('country', $leadCols, true);
+            $hasDevice = in_array('device', $leadCols, true);
+            $hasBrowser = in_array('browser', $leadCols, true);
+            $hasOs = in_array('os', $leadCols, true);
             $hasFraudReason = in_array('fraud_reason', $leadCols, true);
             $hasCreatedAt = in_array('created_at', $leadCols, true);
             $hasStartTime = in_array('start_time', $leadCols, true);
@@ -5687,6 +5690,9 @@ if ($normalizedRoute === 'leads' || str_starts_with($normalizedRoute, 'leads') |
 
             $ipExpr = $hasIp ? "COALESCE(NULLIF(l.ip_address, ''), '127.0.0.1')" : "'127.0.0.1'";
             $countryExpr = $hasCountry ? "COALESCE(NULLIF(l.country, ''), 'United States')" : "'United States'";
+            $deviceExpr = $hasDevice ? "COALESCE(NULLIF(l.device, ''), 'Desktop')" : "'Desktop'";
+            $browserExpr = $hasBrowser ? "COALESCE(NULLIF(l.browser, ''), '—')" : "'—'";
+            $osExpr = $hasOs ? "COALESCE(NULLIF(l.os, ''), '—')" : "'—'";
             $reasonExpr = $hasFraudReason 
                 ? "COALESCE(NULLIF(l.fraud_reason, ''), IF(l.status LIKE '%Term%' OR l.status LIKE '%Screen%', 'Demographic screener / quota logic', IF(l.status LIKE '%Comp%', 'Client verified complete', 'Inbound session logged')))"
                 : "IF(l.status LIKE '%Term%' OR l.status LIKE '%Screen%', 'Demographic screener / quota logic', IF(l.status LIKE '%Comp%', 'Client verified complete', 'Inbound session logged'))";
@@ -5756,6 +5762,9 @@ if ($normalizedRoute === 'leads' || str_starts_with($normalizedRoute, 'leads') |
                     l.status,
                     {$ipExpr} as ip_address,
                     {$countryExpr} as country,
+                    {$deviceExpr} as device,
+                    {$browserExpr} as browser,
+                    {$osExpr} as os,
                     {$reasonExpr} as reason,
                     {$timeExpr} as created_at
                 {$fromClause}
