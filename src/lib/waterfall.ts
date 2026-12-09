@@ -602,6 +602,16 @@ export async function recordStudyClickAndCheckAutoPause(
           currentClicks = num(gwMatch.total_clicks, 0) + 1;
           autoPauseLimit = num(gwMatch.auto_pause_clicks, 50);
           isLive = !gwMatch.status || ["live", "active"].includes(String(gwMatch.status).toLowerCase());
+        } else {
+          const mktRes = await api.get<{ data: any[] }>("/zamplia").catch(() => ({ data: [] as any[] }));
+          const mktMatch = (mktRes.data || []).find(
+            (s: any) => String(s.survey_id ?? s.SurveyId ?? s.project_id ?? s.id ?? "").toLowerCase() === pid.toLowerCase(),
+          );
+          if (mktMatch) {
+            resolvedProjectName = mktMatch.survey_name || mktMatch.name || pid;
+            resolvedLiveUrl = mktMatch.live_url || mktMatch.SurveyUrl || mktMatch.url || undefined;
+            isLive = !mktMatch.status || ["live", "active"].includes(String(mktMatch.status).toLowerCase());
+          }
         }
       } catch {}
     }

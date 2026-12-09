@@ -989,11 +989,13 @@ export const api = {
         if (c.id) {
           const { data, error } = await supabase.from("smr_clients").update(payload).eq("id", c.id).select().single();
           if (error) throw error;
+          request("POST", "/clients", { body: { ...c, ...payload, id: c.id } }).catch(() => {});
           emitRealtimeEvent("smr_clients", { eventType: "UPDATE", new: data });
           return { success: true, data } as unknown as T;
         } else {
           const { data, error } = await supabase.from("smr_clients").insert([payload]).select().single();
           if (error) throw error;
+          request("POST", "/clients", { body: { ...c, ...payload, id: data?.id } }).catch(() => {});
           emitRealtimeEvent("smr_clients", { eventType: "INSERT", new: data });
           return { success: true, data } as unknown as T;
         }
@@ -1004,6 +1006,7 @@ export const api = {
           .update({ security_enabled: body.security_enabled })
           .eq("id", body.client_id);
         if (error) throw error;
+        request("POST", "/clients/toggle-security", { body }).catch(() => {});
         emitRealtimeEvent("smr_clients", { eventType: "UPDATE" });
         return { success: true } as unknown as T;
       }
@@ -1014,6 +1017,7 @@ export const api = {
           .update({ status: statusVal, updated_at: new Date().toISOString() })
           .eq("id", body.client_id || body.id);
         if (error) throw error;
+        request("POST", "/clients/toggle-status", { body }).catch(() => {});
         emitRealtimeEvent("smr_clients", { eventType: "UPDATE" });
         return { success: true, status: statusVal } as unknown as T;
       }
@@ -1488,6 +1492,8 @@ export const api = {
             console.error("Client update error:", error);
             throw error;
           }
+          request("POST", "/clients", { body: { ...body, ...clean, id } }).catch(() => {});
+          emitRealtimeEvent("smr_clients", { eventType: "UPDATE", new: data });
           return { success: true, data } as unknown as T;
         }
       }
@@ -1536,6 +1542,7 @@ export const api = {
             console.error("Delete client error:", error);
             throw error;
           }
+          request("DELETE", `/clients/${encodeURIComponent(String(id))}`).catch(() => {});
           emitRealtimeEvent("smr_clients", { eventType: "DELETE" });
           return { success: true } as unknown as T;
         }

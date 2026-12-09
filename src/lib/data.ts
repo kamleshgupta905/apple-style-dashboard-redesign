@@ -24,23 +24,24 @@ export interface NSurvey {
 
 /** The marketplace feed mixes raw Zamplia rows (PascalCase) and mapped project rows. */
 export function normalizeSurvey(x: any): NSurvey {
+  const lang = x.language ?? x.LanguageCode ?? "—";
   return {
     id: String(x.survey_id ?? x.SurveyId ?? x.surveyId ?? x.project_id ?? x.id),
     name: String(x.survey_name ?? x.name ?? x.Name ?? "Untitled study"),
     client: x.client_name ?? x.client ?? "Direct",
     clientId: x.client_id,
-    cpi: num(x.cpi ?? x.CPI ?? x.cost_per_complete),
-    loi: num(x.loi ?? x.LOI),
-    ir: num(x.ir ?? x.IR),
-    target: num(x.totalRequired ?? x.TotalCompleteRequired ?? x.max_limit ?? x.target_completes),
+    cpi: num(x.cpi ?? x.Cpi ?? x.CPI ?? x.cost_per_complete),
+    loi: num(x.loi ?? x.Loi ?? x.LOI),
+    ir: num(x.ir ?? x.Ir ?? x.IR),
+    target: num(x.totalRequired ?? x.TotalCompleteRequired ?? x.complete_required ?? x.Completes ?? x.max_limit ?? x.target_completes),
     status: x.status ?? "Live",
-    country: x.country ?? x.LanguageCode?.split("-")[1] ?? "—",
-    language: x.LanguageCode ?? "—",
+    country: x.country ?? (typeof lang === "string" && lang.includes("-") ? lang.split("-")[1] : undefined) ?? "—",
+    language: lang,
     device: x.Device ?? "Both",
     type: x.studyType ?? x.StudyTypes ?? "—",
     endDate: x.SurveyEndDate,
-    createdAt: x.SurveyCreatedAt ?? x.createdAt,
-    liveUrl: x.live_url,
+    createdAt: x.SurveyCreatedAt ?? x.createdAt ?? x.created_at ?? x.LastUpdatedOnUTC,
+    liveUrl: x.live_url ?? x.SurveyUrl ?? x.url,
     cloned: !!x.is_cloned,
   };
 }
@@ -129,7 +130,7 @@ export const entryLink = (vendorOrProject: string, maybeProject?: string) => {
   return `https://api.vmhgroupsmr.com/vendor/auth/VI010032025/project/${encodeURIComponent(vendorOrProject)}?uid=[RESPONDENT_ID]`;
 };
 
-export const UID_TAGS = ["[RESPONDENT_ID]", "[UID]", "[#UID#]", "[identifier]", "[RID]", "[TransactionId]", "{{UID}}"];
+export const UID_TAGS = ["[RESPONDENT_ID]", "[UID]", "[#UID#]", "[identifier]", "[RID]", "[TransactionId]", "{{UID}}", "{PID}", "{UID}", "{RID}"];
 
 export const DEFAULT_COUNTRIES = [
   { id: 1, name: "United States", code: "US" },

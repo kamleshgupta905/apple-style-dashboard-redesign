@@ -352,11 +352,13 @@ function AdminSurveys() {
     });
   }, []);
   const mine = useQuery(async () => (await api.get<{ data: Project[] }>("/manage/projects")).data || [], []);
+  const clientsDir = useQuery(async () => (await api.get<{ data: Client[] }>("/clients")).data || [], []);
 
   // Live Supabase Realtime + local mutation sync for Studies, Clients, Allotments & Leads
   useRealtime(["smr_projects", "smr_vendor_allotments", "smr_leads", "smr_clients"], () => {
     mine.reload();
     market.reload();
+    clientsDir.reload();
   });
 
   const sync = async () => {
@@ -365,6 +367,7 @@ function AdminSurveys() {
       const r = await api.get<{ message: string }>("/zamplia/sync");
       toast(r.message || "Marketplace synced");
       market.reload();
+      clientsDir.reload();
     } catch (e: any) {
       toast(e.message, "error");
     } finally {
@@ -405,6 +408,7 @@ function AdminSurveys() {
         {tab === "market" ? (
           <Marketplace
             q={market}
+            registeredClients={clientsDir.data || []}
             onCloned={() => {
               mine.reload();
               market.reload();
@@ -509,9 +513,11 @@ function ActionDropdown({
 /* ───────────── Marketplace ───────────── */
 function Marketplace({
   q,
+  registeredClients = [],
   onCloned,
 }: {
   q: ReturnType<typeof useQuery<NSurvey[]>>;
+  registeredClients?: Client[];
   onCloned?: () => void;
 }) {
   const { can, user } = usePermissions();
@@ -543,7 +549,35 @@ function Marketplace({
   }, [availableActions, actionType]);
 
   const list = q.data || [];
-  const clients = useMemo(() => [...new Set(list.map((s) => s.client))], [list]);
+  const clientSurveyCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    list.forEach((s) => {
+      const name = String(s.client || "Direct").trim();
+      if (name) counts.set(name, (counts.get(name) || 0) + 1);
+    });
+    return counts;
+  }, [list]);
+
+  const clients = useMemo(() => {
+    const set = new Set<string>();
+    registeredClients.forEach((c) => {
+      if (c.status === "Y" || c.status === "Active") {
+        const n = String(c.client_name || "").trim();
+        if (n) set.add(n);
+      }
+    });
+    list.forEach((s) => {
+      const n = String(s.client || "").trim();
+      if (n) set.add(n);
+    });
+    return [...set].sort((a, b) => (clientSurveyCounts.get(b) || 0) - (clientSurveyCounts.get(a) || 0) || a.localeCompare(b));
+  }, [list, registeredClients, clientSurveyCounts]);
+
+  const selectedClientRecord = useMemo(() => {
+    if (client === "all") return null;
+    const low = client.toLowerCase().trim();
+    return registeredClients.find((c) => (c.client_name || "").toLowerCase().trim() === low) || null;
+  }, [client, registeredClients]);
 
   const rows = useMemo(() => {
     const t = search.trim().toLowerCase();
@@ -687,16 +721,35 @@ function Marketplace({
         selected={selected}
         onSelectedChange={setSelected}
         onRowClick={setDetail}
-        empty={<EmptyState title="No surveys match" message="Try clearing a filter or syncing the marketplace." />}
+        empty={
+          client !== "all" && (clientSurveyCounts.get(client) || 0) === 0 ? (
+            <EmptyState
+              title={`No live surveys from ${client}`}
+              message={
+                selectedClientRecord?.feed_api_url?.includes("clientpartner.com")
+                  ? "This client currently has a placeholder Feed API URL. Update its real Feed API URL and API key in Clients, or create a study in My studies."
+                  : !selectedClientRecord?.feed_api_url
+                    ? "No Feed API URL is configured for this client yet. Add its Feed API endpoint and key in Clients, or create a manual study."
+                    : !selectedClientRecord?.api_token && selectedClientRecord?.api_type !== "zamplia"
+                      ? "API token / access key is missing for this client. Paste the partner key in Clients and click Sync."
+                      : "Click Sync to fetch the latest live inventory from this client's Feed API."
+              }
+            />
+          ) : (
+            <EmptyState title="No surveys match" message="Try clearing a filter or syncing the marketplace." />
+          )
+        }
         toolbar={
           <div className="flex flex-col gap-2.5 xl:flex-row xl:items-center">
             <SearchInput value={search} onChange={setSearch} placeholder="Search by ID or name" className="w-full xl:w-64" />
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 xl:flex xl:flex-none">
               {!isVendor && (
-                <Select value={client} onChange={(e) => setClient(e.target.value)} className="!h-10 !text-[14px] xl:w-40" aria-label="Client">
-                  <option value="all">All clients</option>
+                <Select value={client} onChange={(e) => setClient(e.target.value)} className="!h-10 !text-[14px] xl:w-52" aria-label="Client">
+                  <option value="all">All clients ({clients.length})</option>
                   {clients.map((c) => (
-                    <option key={c}>{c}</option>
+                    <option key={c} value={c}>
+                      {c} ({clientSurveyCounts.get(c) || 0})
+                    </option>
                   ))}
                 </Select>
               )}

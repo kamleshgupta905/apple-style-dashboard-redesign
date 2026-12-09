@@ -2120,6 +2120,17 @@ if (
         }
     }
 
+    // 2b. Check cached multi-client partner feed URLs (SurveySherpa / TNB / Custom REST feeds)
+    if (empty($targetUrl)) {
+        $feedUrlCache = sys_get_temp_dir() . '/smr_feed_urls_cache.json';
+        if (file_exists($feedUrlCache)) {
+            $urlMap = json_decode((string)file_get_contents($feedUrlCache), true);
+            if (is_array($urlMap) && !empty($urlMap[(string)$surveyId])) {
+                $targetUrl = (string)$urlMap[(string)$surveyId];
+            }
+        }
+    }
+
     // 3. If numeric survey ID and no custom URL, query Zamplia GenerateLink API
     if (empty($targetUrl) && (ctype_digit((string)$surveyId) || is_numeric($surveyId))) {
         $gen = zampliaRequest('/Surveys/GenerateLink', [
@@ -2742,7 +2753,216 @@ if ($normalizedRoute === 'marketxcel/projects' || $normalizedRoute === 'marketxc
 }
 
 
-function getMergedSurveysWithDbProjects($zampliaSurveys = []) {
+function getActiveClientsForMarketplace(bool $forceRefresh = false): array {
+    global $DATA_DIR;
+    $clientsFile = $DATA_DIR . '/clients.json';
+    $byCode = [];
+
+    // 1. Load local clients.json
+    $localList = file_exists($clientsFile) ? json_decode((string)file_get_contents($clientsFile), true) : [];
+    if (is_array($localList)) {
+        foreach ($localList as $c) {
+            $code = strtolower(trim((string)($c['client_code'] ?? $c['client_name'] ?? '')));
+            if ($code !== '') $byCode[$code] = $c;
+        }
+    }
+
+    // 2. Merge Supabase smr_clients (UI source of truth, cached 60s unless forced)
+    $supaCache = sys_get_temp_dir() . '/smr_supa_clients_cache.json';
+    $supaRows = null;
+    if (!$forceRefresh && file_exists($supaCache) && (time() - filemtime($supaCache) < 60)) {
+        $supaRows = json_decode((string)file_get_contents($supaCache), true);
+    }
+    if (!is_array($supaRows)) {
+        $supaUrl = 'https://ggpuufujpameiielimpw.supabase.co/rest/v1/smr_clients?select=*';
+        $supaAnon = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImdncHV1ZnVqcGFtZWlpZWxpbXB3Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTk2MDUwODcsImV4cCI6MjA3NTE4MTA4N30.qE34BAEDls62iYqQTWzegL7dVsOkoBdzZ94HhQHd1TM';
+        $ch = curl_init();
+        curl_setopt($ch, CURLOPT_URL, $supaUrl);
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ch, CURLOPT_TIMEOUT, 3);
+        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 2);
+        curl_setopt($ch, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4);
+        curl_setopt($ch, CURLOPT_HTTPHEADER, [
+            'apikey: ' . $supaAnon,
+            'Authorization: Bearer ' . $supaAnon,
+            'Accept: application/json'
+        ]);
+        $resp = curl_exec($ch);
+        $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+        if ($code >= 200 && $code < 300 && $resp) {
+            $decoded = json_decode((string)$resp, true);
+            if (is_array($decoded)) {
+                $supaRows = $decoded;
+                @file_put_contents($supaCache, json_encode($supaRows), LOCK_EX);
+            }
+        }
+        if (!is_array($supaRows) && file_exists($supaCache)) {
+            $supaRows = json_decode((string)file_get_contents($supaCache), true);
+        }
+    }
+
+    if (is_array($supaRows)) {
+        foreach ($supaRows as $c) {
+            $code = strtolower(trim((string)($c['client_code'] ?? $c['client_name'] ?? '')));
+            if ($code !== '') {
+                $byCode[$code] = isset($byCode[$code]) ? array_merge($byCode[$code], $c) : $c;
+            }
+        }
+    }
+
+    return array_values(array_filter($byCode, function ($c) {
+        $st = strtolower(trim((string)($c['status'] ?? 'Y')));
+        return $st === 'y' || $st === 'active' || $st === '1' || $st === 'true';
+    }));
+}
+
+function normalizeExternalClientSurvey(array $r, array $client): ?array {
+    $sid = (string)($r['survey_id'] ?? $r['SurveyId'] ?? $r['surveyId'] ?? $r['project_id'] ?? $r['id'] ?? '');
+    if ($sid === '') return null;
+
+    $cName = trim((string)($client['client_name'] ?? 'Partner'));
+    $cCode = trim((string)($client['client_code'] ?? $cName));
+    $cId   = $client['id'] ?? null;
+
+    $rawName = trim((string)($r['survey_name'] ?? $r['Name'] ?? $r['name'] ?? $r['project_name'] ?? ''));
+    if ($rawName === '' || $rawName === $sid) {
+        $langLabel = trim((string)($r['language'] ?? $r['LanguageCode'] ?? ''));
+        $rawName = $langLabel !== '' ? "{$cName} #{$sid} ({$langLabel})" : "{$cName} Study #{$sid}";
+    }
+
+    $liveUrl = trim((string)($r['live_url'] ?? $r['SurveyUrl'] ?? $r['url'] ?? $r['LiveLink'] ?? ''));
+    $lang    = trim((string)($r['language'] ?? $r['LanguageCode'] ?? 'English'));
+    $country = trim((string)($r['country'] ?? 'Global'));
+    if ($country === 'Global' && preg_match('/^([A-Z]{2})\b/', $lang, $cm)) {
+        $country = $cm[1];
+    }
+
+    $target = (int)($r['totalRequired'] ?? $r['TotalCompleteRequired'] ?? $r['complete_required'] ?? $r['Completes'] ?? $r['quota'] ?? 0);
+    $status = trim((string)($r['status'] ?? 'Live'));
+    if (strtolower($status) === 'active') $status = 'Live';
+
+    return [
+        'survey_id' => $sid,
+        'SurveyId' => $sid,
+        'surveyId' => $sid,
+        'id' => $sid,
+        'project_id' => $sid,
+        'survey_name' => $rawName,
+        'name' => $rawName,
+        'cpi' => (float)($r['cpi'] ?? $r['Cpi'] ?? $r['CPI'] ?? 0),
+        'loi' => (int)($r['loi'] ?? $r['Loi'] ?? $r['LOI'] ?? 0),
+        'ir' => (float)($r['ir'] ?? $r['Ir'] ?? $r['IR'] ?? 0),
+        'totalRequired' => $target,
+        'completesNeeded' => $target,
+        'status' => $status ?: 'Live',
+        'client' => $cName,
+        'client_name' => $cName,
+        'client_id' => $cId,
+        'clientCode' => $cCode,
+        'language' => $lang ?: '—',
+        'country' => $country ?: 'Global',
+        'studyType' => trim((string)($r['studyType'] ?? $r['StudyTypes'] ?? 'Partner API')),
+        'live_url' => $liveUrl,
+        'SurveyCreatedAt' => $r['created_at'] ?? $r['LastUpdatedOnUTC'] ?? $r['createdAt'] ?? null,
+        'createdAt' => $r['created_at'] ?? $r['LastUpdatedOnUTC'] ?? $r['createdAt'] ?? null,
+        'is_cloned' => false
+    ];
+}
+
+function fetchPartnerClientFeed(array $client, bool $forceRefresh = false): array {
+    $cName   = trim((string)($client['client_name'] ?? ''));
+    $cCode   = trim((string)($client['client_code'] ?? $cName));
+    $apiType = strtolower(trim((string)($client['api_type'] ?? 'custom')));
+    $feedUrl = trim((string)($client['feed_api_url'] ?? ''));
+    $token   = trim((string)($client['api_token'] ?? ''));
+
+    // Zamplia is handled by zampliaRequest() directly
+    if ($apiType === 'zamplia' || stripos($cCode, 'zamp') !== false || stripos($feedUrl, 'zamplia.com') !== false) {
+        return [];
+    }
+    if ($feedUrl === '' || !preg_match('#^https?://#i', $feedUrl)) {
+        return [];
+    }
+    // Skip unconfigured placeholder URLs
+    if (stripos($feedUrl, 'api.clientpartner.com') !== false || stripos($feedUrl, 'example.com') !== false) {
+        return [];
+    }
+
+    $isSherpa = ($apiType === 'surveysherpa' || stripos($feedUrl, 'surveysherpa.com') !== false || strtoupper($cCode) === 'SS');
+    $isTnb    = ($apiType === 'tnb' || stripos($feedUrl, 'tnbglobalconnect.com') !== false || stripos($cCode, 'TNB') !== false);
+
+    if (($isSherpa || $isTnb) && $token === '') {
+        return [];
+    }
+
+    $slug = preg_replace('/[^a-zA-Z0-9_-]/', '_', $cCode ?: $cName);
+    $cacheFile = sys_get_temp_dir() . '/smr_feed_cache_' . $slug . '.json';
+    if (!$forceRefresh && file_exists($cacheFile) && (time() - filemtime($cacheFile) < 120)) {
+        $cached = json_decode((string)file_get_contents($cacheFile), true);
+        if (is_array($cached)) return $cached;
+    }
+
+    $headers = ['Accept: application/json'];
+    if ($isSherpa) {
+        $headers[] = 'access-key: ' . $token;
+    } elseif ($isTnb) {
+        $headers[] = 'ob-partner-access-key: ' . $token;
+    } elseif ($token !== '') {
+        $headers[] = 'Authorization: Bearer ' . $token;
+        $headers[] = 'access-key: ' . $token;
+        $headers[] = 'x-api-key: ' . $token;
+        $headers[] = 'ob-partner-access-key: ' . $token;
+    }
+
+    $ch = curl_init();
+    curl_setopt($ch, CURLOPT_URL, $feedUrl);
+    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+    curl_setopt($ch, CURLOPT_TIMEOUT, 5);
+    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 3);
+    curl_setopt($ch, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4);
+    curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true);
+    curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
+    $resp = curl_exec($ch);
+    $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    curl_close($ch);
+
+    if ($httpCode < 200 || $httpCode >= 300 || !$resp) {
+        if (file_exists($cacheFile)) {
+            $cached = json_decode((string)file_get_contents($cacheFile), true);
+            if (is_array($cached)) return $cached;
+        }
+        return [];
+    }
+
+    $json = json_decode((string)$resp, true);
+    if (!is_array($json)) return [];
+
+    $rawItems = [];
+    if (isset($json['result']['data']) && is_array($json['result']['data'])) {
+        $rawItems = $json['result']['data'];
+    } elseif (isset($json['data']) && is_array($json['data'])) {
+        $rawItems = $json['data'];
+    } elseif (isset($json['surveys']) && is_array($json['surveys'])) {
+        $rawItems = $json['surveys'];
+    } elseif (isset($json['projects']) && is_array($json['projects'])) {
+        $rawItems = $json['projects'];
+    } elseif (array_is_list($json)) {
+        $rawItems = $json;
+    }
+
+    $normalized = [];
+    foreach ($rawItems as $item) {
+        if (!is_array($item)) continue;
+        $norm = normalizeExternalClientSurvey($item, $client);
+        if ($norm !== null) $normalized[] = $norm;
+    }
+
+    @file_put_contents($cacheFile, json_encode($normalized), LOCK_EX);
+    return $normalized;
+}
+
+function getMergedSurveysWithDbProjects($zampliaSurveys = [], $partnerSurveys = []) {
     $dbProjects = [];
     $db = getDbConnection();
     if ($db) {
@@ -2803,15 +3023,18 @@ function getMergedSurveysWithDbProjects($zampliaSurveys = []) {
 
     $seenIds = [];
     $result = [];
-    // DB projects (cloned & custom studies) take first priority
+    $urlMap = [];
+
+    // 1. DB projects (cloned & custom studies) take first priority
     foreach ($dbProjects as $p) {
         $sid = (string)($p['survey_id'] ?? $p['id']);
         if (!isset($seenIds[$sid])) {
             $seenIds[$sid] = true;
             $result[] = $p;
+            if (!empty($p['live_url'])) $urlMap[$sid] = $p['live_url'];
         }
     }
-    // Then Zamplia allocated inventory (all assigned to Zamplia Global)
+    // 2. Zamplia allocated inventory (all assigned to Zamplia Global)
     if (is_array($zampliaSurveys)) {
         foreach ($zampliaSurveys as $s) {
             $sid = (string)($s['SurveyId'] ?? $s['survey_id'] ?? $s['id'] ?? '');
@@ -2824,39 +3047,95 @@ function getMergedSurveysWithDbProjects($zampliaSurveys = []) {
             }
         }
     }
-    return $result;
-}
-
-if ($normalizedRoute === 'zamplia' || $normalizedRoute === 'zamplia/surveys') {
-    global $CACHE_FILE;
-    $rawList = [];
-    if (file_exists($CACHE_FILE) && (time() - filemtime($CACHE_FILE) < 120)) {
-        $rawList = json_decode((string)file_get_contents($CACHE_FILE), true) ?: [];
-    }
-
-    if (empty($rawList)) {
-        $res = zampliaRequest('/Surveys/GetAllocatedSurveys');
-        if ($res['success'] && !empty($res['data'])) {
-            $rawList = $res['data'];
-            @file_put_contents($CACHE_FILE, json_encode($rawList), LOCK_EX);
-        } elseif (file_exists($CACHE_FILE)) {
-            $rawList = json_decode((string)file_get_contents($CACHE_FILE), true) ?: [];
+    // 3. Other active client partner feeds (SurveySherpa, TNB, Custom REST APIs)
+    if (is_array($partnerSurveys)) {
+        foreach ($partnerSurveys as $ps) {
+            $sid = (string)($ps['survey_id'] ?? $ps['id'] ?? '');
+            $cSlug = strtolower((string)($ps['clientCode'] ?? $ps['client'] ?? 'partner'));
+            $dedupKey = $cSlug . '::' . $sid;
+            if ($sid && !isset($seenIds[$sid]) && !isset($seenIds[$dedupKey])) {
+                $seenIds[$sid] = true;
+                $seenIds[$dedupKey] = true;
+                $result[] = $ps;
+                if (!empty($ps['live_url'])) $urlMap[$sid] = $ps['live_url'];
+            }
         }
     }
 
-    $merged = getMergedSurveysWithDbProjects($rawList);
-    echo json_encode(['success' => true, 'data' => $merged, 'total' => count($merged)]);
+    if (!empty($urlMap)) {
+        @file_put_contents(sys_get_temp_dir() . '/smr_feed_urls_cache.json', json_encode($urlMap), LOCK_EX);
+    }
+
+    return $result;
+}
+
+function fetchAllMarketplaceSurveys(bool $forceRefresh = false): array {
+    global $CACHE_FILE;
+    $activeClients = getActiveClientsForMarketplace($forceRefresh);
+
+    // Check if Zamplia is active (default true if client list unavailable)
+    $zampliaActive = true;
+    if (!empty($activeClients)) {
+        // Check explicit Zamplia presence or check all clients list
+        $zampliaActive = false;
+        foreach ($activeClients as $ac) {
+            $at = strtolower(trim((string)($ac['api_type'] ?? '')));
+            $cc = strtolower(trim((string)($ac['client_code'] ?? '')));
+            $cn = strtolower(trim((string)($ac['client_name'] ?? '')));
+            if ($at === 'zamplia' || str_contains($cc, 'zamp') || str_contains($cn, 'zamplia')) {
+                $zampliaActive = true;
+                break;
+            }
+        }
+    }
+
+    $zampliaList = [];
+    if ($zampliaActive) {
+        if (!$forceRefresh && file_exists($CACHE_FILE) && (time() - filemtime($CACHE_FILE) < 120)) {
+            $zampliaList = json_decode((string)file_get_contents($CACHE_FILE), true) ?: [];
+        }
+        if ($forceRefresh || empty($zampliaList)) {
+            $res = zampliaRequest('/Surveys/GetAllocatedSurveys');
+            if ($res['success'] && !empty($res['data'])) {
+                $zampliaList = $res['data'];
+                @file_put_contents($CACHE_FILE, json_encode($zampliaList), LOCK_EX);
+            } elseif (file_exists($CACHE_FILE)) {
+                $zampliaList = json_decode((string)file_get_contents($CACHE_FILE), true) ?: [];
+            }
+        }
+    }
+
+    $partnerList = [];
+    $clientCounts = ['Zamplia Global' => count($zampliaList)];
+    foreach ($activeClients as $client) {
+        $items = fetchPartnerClientFeed($client, $forceRefresh);
+        if (!empty($items)) {
+            $cLabel = trim((string)($client['client_name'] ?? 'Partner'));
+            $clientCounts[$cLabel] = ($clientCounts[$cLabel] ?? 0) + count($items);
+            $partnerList = array_merge($partnerList, $items);
+        }
+    }
+
+    $merged = getMergedSurveysWithDbProjects($zampliaList, $partnerList);
+    return ['merged' => $merged, 'clientCounts' => $clientCounts];
+}
+
+if ($normalizedRoute === 'zamplia' || $normalizedRoute === 'zamplia/surveys') {
+    $res = fetchAllMarketplaceSurveys(false);
+    $merged = $res['merged'];
+    echo json_encode(['success' => true, 'data' => $merged, 'total' => count($merged), 'clientCounts' => $res['clientCounts']]);
     exit;
 }
 
 if ($normalizedRoute === 'zamplia/sync') {
-    $res = zampliaRequest('/Surveys/GetAllocatedSurveys');
-    if ($res['success']) {
-        @file_put_contents($CACHE_FILE, json_encode($res['data']), LOCK_EX);
-        echo json_encode(['success' => true, 'message' => 'Synced ' . count($res['data']) . ' surveys successfully.', 'count' => count($res['data'])]);
-    } else {
-        echo json_encode(['success' => false, 'message' => $res['message']]);
+    $res = fetchAllMarketplaceSurveys(true);
+    $merged = $res['merged'];
+    $parts = [];
+    foreach ($res['clientCounts'] as $k => $cnt) {
+        if ($cnt > 0) $parts[] = "{$k}: {$cnt}";
     }
+    $msg = 'Synced ' . count($merged) . ' live surveys' . (!empty($parts) ? ' (' . implode(', ', $parts) . ')' : '') . '.';
+    echo json_encode(['success' => true, 'message' => $msg, 'count' => count($merged), 'clientCounts' => $res['clientCounts']]);
     exit;
 }
 
@@ -4581,11 +4860,21 @@ if ($normalizedRoute === 'clients' || str_starts_with($normalizedRoute, 'clients
 
         if (preg_match('#clients/sync/([^/?]+)#', $normalizedRoute, $cm)) {
             $syncClient = $cm[1];
+            $res = fetchAllMarketplaceSurveys(true);
+            $matchedCount = 0;
+            foreach ($res['merged'] as $row) {
+                $rc = strtolower(trim((string)($row['clientCode'] ?? $row['client'] ?? '')));
+                $rn = strtolower(trim((string)($row['client'] ?? '')));
+                $sc = strtolower(trim($syncClient));
+                if ($rc === $sc || $rn === $sc || str_contains($rn, $sc) || str_contains($rc, $sc)) {
+                    $matchedCount++;
+                }
+            }
             echo json_encode([
                 'success' => true,
-                'count' => 622,
+                'count' => $matchedCount,
                 'client' => $syncClient,
-                'message' => "Synchronized 622 live inventory projects from {$syncClient}"
+                'message' => "Synchronized {$matchedCount} live surveys from {$syncClient}"
             ]);
             exit;
         }

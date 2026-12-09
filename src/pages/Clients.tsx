@@ -25,17 +25,43 @@ import {
 import { useFeedback } from "../components/feedback";
 import { PERMS, usePermissions } from "../lib/permissions";
 
-export function normalizeClientApiType(rawType?: string, name?: string, code?: string): string {
+export function normalizeClientApiType(rawType?: string, name?: string, code?: string, feedUrl?: string): string {
   const t = (rawType || "").toLowerCase().trim();
   const n = (name || "").toLowerCase().trim();
   const c = (code || "").toLowerCase().trim();
+  const f = (feedUrl || "").toLowerCase().trim();
 
-  if (t === "zamplia" || n.includes("zamplia") || c.includes("zamp")) return "zamplia";
-  if (t === "surveysherpa" || n.includes("sherpa") || c.includes("ss")) return "surveysherpa";
+  if (t === "zamplia" || n.includes("zamplia") || c.includes("zamp") || f.includes("zamplia.com")) return "zamplia";
+  if (t === "surveysherpa" || n.includes("sherpa") || c === "ss" || f.includes("surveysherpa.com")) return "surveysherpa";
+  if (t === "tnb" || n.includes("tnb") || c.includes("tnb") || f.includes("tnbglobalconnect.com")) return "tnb";
   if (t === "marketxcel" || n.includes("marketxcel") || c.includes("mx")) return "marketxcel";
   if (t === "custom") return "custom";
 
   return "custom";
+}
+
+function getClientFeedStatus(c: Client): { label: string; tone: "green" | "orange" | "gray" } {
+  const apiType = normalizeClientApiType(c.api_type, c.client_name, c.client_code, c.feed_api_url);
+  if (apiType === "zamplia") return { label: "Live Feed Connected", tone: "green" };
+  const feed = (c.feed_api_url || "").trim();
+  const token = (c.api_token || "").trim();
+  if (!feed) return { label: "Manual Studies Only", tone: "gray" };
+  if (feed.includes("clientpartner.com") || feed.includes("example.com")) {
+    return { label: "Placeholder Feed URL", tone: "orange" };
+  }
+  if ((apiType === "surveysherpa" || apiType === "tnb") && !token) {
+    return { label: "Needs API Key", tone: "orange" };
+  }
+  return { label: "Live Feed Connected", tone: "green" };
+}
+
+function formatApiTypeLabel(c: Client): string {
+  const t = normalizeClientApiType(c.api_type, c.client_name, c.client_code, c.feed_api_url);
+  if (t === "zamplia") return "Zamplia";
+  if (t === "surveysherpa") return "SurveySherpa";
+  if (t === "tnb") return "TNB Global Connect";
+  if (t === "marketxcel") return "MarketXcel";
+  return "Custom";
 }
 
 const blank = {
@@ -154,7 +180,7 @@ export function Clients() {
   };
 
   const edit = (c: Client) => {
-    const normType = normalizeClientApiType(c.api_type, c.client_name, c.client_code);
+    const normType = normalizeClientApiType(c.api_type, c.client_name, c.client_code, c.feed_api_url);
 
     setForm({
       id: c.id,
@@ -226,8 +252,10 @@ export function Clients() {
                   {initials(c.client_name)}
                 </div>
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-[16px] font-semibold text-ink">{c.client_name}</p>
-                  <p className="font-mono text-[12px] text-ink-3">{c.client_code}</p>
+                  <p className="line-clamp-2 text-[15px] font-semibold leading-snug text-ink" title={c.client_name}>
+                    {c.client_name}
+                  </p>
+                  <p className="mt-0.5 truncate font-mono text-[12px] text-ink-3">{c.client_code}</p>
                 </div>
                 <Badge tone={c.status === "Y" || c.status === "Active" ? "green" : "gray"} dot>
                   {c.status === "Y" || c.status === "Active" ? "Active" : "Inactive"}
@@ -236,7 +264,16 @@ export function Clients() {
               <dl className="mb-4 space-y-1.5 text-[13px]">
                 <div className="flex justify-between gap-3">
                   <dt className="text-ink-3">API</dt>
-                  <dd className="font-medium capitalize text-ink">{c.api_type || "—"}</dd>
+                  <dd className="font-medium text-ink">{formatApiTypeLabel(c)}</dd>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <dt className="text-ink-3">Feed</dt>
+                  <dd>
+                    {(() => {
+                      const fs = getClientFeedStatus(c);
+                      return <Badge tone={fs.tone}>{fs.label}</Badge>;
+                    })()}
+                  </dd>
                 </div>
                 <div className="flex justify-between gap-3">
                   <dt className="text-ink-3">Contact</dt>
@@ -598,10 +635,22 @@ function ClientForm({
 
   const handleApiTypeChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     const val = e.target.value;
-    setV((prev) => ({
-      ...prev,
-      api_type: val,
-    }));
+    setV((prev) => {
+      const next = { ...prev, api_type: val };
+      const isEmptyOrPlaceholder =
+        !prev.feed_api_url || prev.feed_api_url.includes("clientpartner.com");
+      if (val === "tnb") {
+        if (!prev.client_name.trim()) next.client_name = "TNB Global Connect";
+        if (!state?.id && !manualCode && !prev.client_code.trim()) next.client_code = "TNB_GLOBAL";
+        if (isEmptyOrPlaceholder) next.feed_api_url = "https://supply-api.tnbglobalconnect.com/api/v1/surveys";
+        if (!prev.master_data_url) next.master_data_url = "https://supply-api.tnbglobalconnect.com/api/v1/collection/languages";
+      } else if (val === "surveysherpa" && isEmptyOrPlaceholder) {
+        next.feed_api_url = "https://api.surveysherpa.com/api/supplier/getAllSurveys";
+        if (!prev.s2s_callback_url) next.s2s_callback_url = "https://api.surveysherpa.com/api/supplier/getSurveyDetails";
+        if (!prev.master_data_url) next.master_data_url = "https://api.surveysherpa.com/api/supplier/getQualifications";
+      }
+      return next;
+    });
   };
 
   const origin = typeof window !== "undefined" ? window.location.origin : "https://api.vmhgroupsmr.com";
@@ -783,8 +832,9 @@ function ClientForm({
           <Field label="API Architecture">
             <Select value={v.api_type} onChange={handleApiTypeChange}>
               <option value="custom">Custom / Standard Partner API</option>
-              <option value="marketxcel">MarketXcel Demand API</option>
+              <option value="tnb">TNB Global Connect API</option>
               <option value="surveysherpa">SurveySherpa API</option>
+              <option value="marketxcel">MarketXcel Demand API</option>
               <option value="zamplia">Zamplia S2S API</option>
             </Select>
           </Field>
@@ -875,7 +925,16 @@ function ClientForm({
             </Field>
           </div>
 
-          <Field label="Client API Token / Bearer Key (Optional)">
+          <Field
+            label="Client API Token / Access Key (Optional)"
+            hint={
+              v.api_type === "tnb"
+                ? "Sent as ob-partner-access-key header when syncing TNB surveys"
+                : v.api_type === "surveysherpa"
+                  ? "Sent as access-key header when syncing SurveySherpa surveys"
+                  : "Paste partner API key / Bearer token for live Marketplace sync"
+            }
+          >
             <Input
               value={v.api_token}
               onChange={(e) => setV((p) => ({ ...p, api_token: e.target.value }))}
