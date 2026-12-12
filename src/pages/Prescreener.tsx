@@ -229,6 +229,10 @@ export function Prescreener() {
     let resolved = "";
     if (rawTarget) {
       resolved = rawTarget
+        .replace(/\[%%pid%%\]/gi, uid)
+        .replace(/%%pid%%/gi, uid)
+        .replace(/\[%%uid%%\]/gi, uid)
+        .replace(/%%uid%%/gi, uid)
         .replace(/\[#UID#\]/gi, uid)
         .replace(/\[identifier\]/gi, uid)
         .replace(/\[RESPONDENT_ID\]/gi, uid)

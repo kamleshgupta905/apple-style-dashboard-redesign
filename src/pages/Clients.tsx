@@ -34,6 +34,7 @@ export function normalizeClientApiType(rawType?: string, name?: string, code?: s
   if (t === "zamplia" || n.includes("zamplia") || c.includes("zamp") || f.includes("zamplia.com")) return "zamplia";
   if (t === "surveysherpa" || n.includes("sherpa") || c === "ss" || f.includes("surveysherpa.com")) return "surveysherpa";
   if (t === "tnb" || n.includes("tnb") || c.includes("tnb") || f.includes("tnbglobalconnect.com")) return "tnb";
+  if (t === "jaspercolin" || n.includes("jasper") || c.includes("jasper") || f.includes("jaspercolin.com")) return "jaspercolin";
   if (t === "marketxcel" || n.includes("marketxcel") || c.includes("mx")) return "marketxcel";
   if (t === "custom") return "custom";
 
@@ -49,7 +50,7 @@ function getClientFeedStatus(c: Client): { label: string; tone: "green" | "orang
   if (feed.includes("clientpartner.com") || feed.includes("example.com")) {
     return { label: "Placeholder Feed URL", tone: "orange" };
   }
-  if ((apiType === "surveysherpa" || apiType === "tnb") && !token) {
+  if ((apiType === "surveysherpa" || apiType === "tnb" || apiType === "jaspercolin") && !token) {
     return { label: "Needs API Key", tone: "orange" };
   }
   return { label: "Live Feed Connected", tone: "green" };
@@ -60,6 +61,7 @@ function formatApiTypeLabel(c: Client): string {
   if (t === "zamplia") return "Zamplia";
   if (t === "surveysherpa") return "SurveySherpa";
   if (t === "tnb") return "TNB Global Connect";
+  if (t === "jaspercolin") return "Jasper Colin";
   if (t === "marketxcel") return "MarketXcel";
   return "Custom";
 }
@@ -644,6 +646,20 @@ function ClientForm({
         if (!state?.id && !manualCode && !prev.client_code.trim()) next.client_code = "TNB_GLOBAL";
         if (isEmptyOrPlaceholder) next.feed_api_url = "https://supply-api.tnbglobalconnect.com/api/v1/surveys";
         if (!prev.master_data_url) next.master_data_url = "https://supply-api.tnbglobalconnect.com/api/v1/collection/languages";
+      } else if (val === "jaspercolin") {
+        if (!prev.client_name.trim()) next.client_name = "Jasper Colin";
+        if (!state?.id && !manualCode && !prev.client_code.trim()) next.client_code = "JASPER_COLIN";
+        if (isEmptyOrPlaceholder) {
+          next.feed_api_url = "https://supplier.jaspercolin.com/api/supplier/service/v1/suppliers/supply/getAllocatedSurveys";
+        }
+        if (!prev.s2s_callback_url) {
+          next.s2s_callback_url = "https://supplier.jaspercolin.com/api/supplier/service/v1/suppliers/supply/accountUrls";
+        }
+        if (!prev.master_data_url) {
+          next.master_data_url =
+            "https://supplier.jaspercolin.com/api/supplier/service/v1/suppliers/mapping/metadata/countries,categories,languages,deviceTypes,surveyStatuses";
+        }
+        if (prev.hash_algorithm === "none") next.hash_algorithm = "hmac-sha256";
       } else if (val === "surveysherpa" && isEmptyOrPlaceholder) {
         next.feed_api_url = "https://api.surveysherpa.com/api/supplier/getAllSurveys";
         if (!prev.s2s_callback_url) next.s2s_callback_url = "https://api.surveysherpa.com/api/supplier/getSurveyDetails";
@@ -655,11 +671,20 @@ function ClientForm({
 
   const origin = typeof window !== "undefined" ? window.location.origin : "https://api.vmhgroupsmr.com";
   const previewCode = (v.client_code || v.client_name || "CLIENT_CODE").trim().replace(/\s+/g, "_").toUpperCase();
+  const isJcForm = v.api_type === "jaspercolin";
 
-  const compUrl = `${origin}/redirects/c/${previewCode}/complete?rid=[identifier]`;
-  const termUrl = `${origin}/redirects/c/${previewCode}/terminate?rid=[identifier]`;
-  const oqUrl = `${origin}/redirects/c/${previewCode}/quotafull?rid=[identifier]`;
-  const secUrl = `${origin}/redirects/c/${previewCode}/quality_terminate?rid=[identifier]`;
+  const compUrl = isJcForm
+    ? `${origin}/redirects/c/${previewCode}/complete?rid=[%%pid%%]&pid=[%%surveyid%%]&sid=[%%sid%%]&rbid=[%%rbid%%]&hash=[%%hash%%]`
+    : `${origin}/redirects/c/${previewCode}/complete?rid=[identifier]`;
+  const termUrl = isJcForm
+    ? `${origin}/redirects/c/${previewCode}/terminate?rid=[%%pid%%]&pid=[%%surveyid%%]&sid=[%%sid%%]&rbid=[%%rbid%%]&hash=[%%hash%%]`
+    : `${origin}/redirects/c/${previewCode}/terminate?rid=[identifier]`;
+  const oqUrl = isJcForm
+    ? `${origin}/redirects/c/${previewCode}/quotafull?rid=[%%pid%%]&pid=[%%surveyid%%]&sid=[%%sid%%]&rbid=[%%rbid%%]&hash=[%%hash%%]`
+    : `${origin}/redirects/c/${previewCode}/quotafull?rid=[identifier]`;
+  const secUrl = isJcForm
+    ? `${origin}/redirects/c/${previewCode}/quality_terminate?rid=[%%pid%%]&pid=[%%surveyid%%]&sid=[%%sid%%]&rbid=[%%rbid%%]&hash=[%%hash%%]`
+    : `${origin}/redirects/c/${previewCode}/quality_terminate?rid=[identifier]`;
 
   const handleCopyAll = () => {
     const text =
@@ -832,6 +857,7 @@ function ClientForm({
           <Field label="API Architecture">
             <Select value={v.api_type} onChange={handleApiTypeChange}>
               <option value="custom">Custom / Standard Partner API</option>
+              <option value="jaspercolin">Jasper Colin (ProCRM API)</option>
               <option value="tnb">TNB Global Connect API</option>
               <option value="surveysherpa">SurveySherpa API</option>
               <option value="marketxcel">MarketXcel Demand API</option>
@@ -928,11 +954,13 @@ function ClientForm({
           <Field
             label="Client API Token / Access Key (Optional)"
             hint={
-              v.api_type === "tnb"
-                ? "Sent as ob-partner-access-key header when syncing TNB surveys"
-                : v.api_type === "surveysherpa"
-                  ? "Sent as access-key header when syncing SurveySherpa surveys"
-                  : "Paste partner API key / Bearer token for live Marketplace sync"
+              v.api_type === "jaspercolin"
+                ? "Sent as x-api-key header when syncing Jasper Colin surveys"
+                : v.api_type === "tnb"
+                  ? "Sent as ob-partner-access-key header when syncing TNB surveys"
+                  : v.api_type === "surveysherpa"
+                    ? "Sent as access-key header when syncing SurveySherpa surveys"
+                    : "Paste partner API key / Bearer token for live Marketplace sync"
             }
           >
             <Input

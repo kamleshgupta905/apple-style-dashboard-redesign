@@ -471,9 +471,10 @@ export async function verifyIncomingRedirectHash(opts: {
   }
 
   const provided = opts.providedHash.trim().toLowerCase();
+  const urlWithEmptyHash = opts.fullUrl.replace(/([?&](?:hash|sig|signature|hmac)=)[^&#]*/gi, "$1");
   const baseWithoutHash = opts.fullUrl.replace(/([?&])(hash|sig|signature|hmac)=[^&]*/gi, "").replace(/[?&]$/, "");
   const candidates = cfg.hashAlgorithm.includes("hmac")
-    ? [baseWithoutHash, opts.uid, `${opts.uid}:${opts.pid}`]
+    ? [urlWithEmptyHash, baseWithoutHash, opts.uid, `${opts.uid}:${opts.pid}`]
     : [
         `${baseWithoutHash}${cfg.secretKey}`,
         `${opts.uid}${cfg.secretKey}`,

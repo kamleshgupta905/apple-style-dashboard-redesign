@@ -959,15 +959,24 @@ function SurveyDrawer({ survey, onClose, onAssign }: { survey: NSurvey | null; o
                 <p className="rounded-2xl bg-fill px-4 py-3 text-[14px] text-ink-3">No pre-screen qualifications.</p>
               ) : (
                 <ul className="space-y-2">
-                  {d.data!.quals.map((qq: any) => (
-                    <li key={qq.QuestionID} className="flex items-center justify-between rounded-2xl bg-fill px-4 py-3">
-                      <span className="text-[14px] font-medium">Question {qq.QuestionID}</span>
-                      <span className="flex items-center gap-2 text-[12px] text-ink-3">
-                        <Badge tone="gray">{qq.QuestionType}</Badge>
-                        {qq.AnswerCodes?.length} answer{qq.AnswerCodes?.length === 1 ? "" : "s"}
-                      </span>
-                    </li>
-                  ))}
+                  {d.data!.quals.map((qq: any, idx: number) => {
+                    const ansCount = Array.isArray(qq.options)
+                      ? qq.options.length
+                      : Array.isArray(qq.AnswerCodes)
+                        ? qq.AnswerCodes.length
+                        : 0;
+                    return (
+                      <li key={qq.QuestionID || qq.questionId || idx} className="flex items-center justify-between gap-3 rounded-2xl bg-fill px-4 py-3">
+                        <span className="text-[14px] font-medium">
+                          {qq.question || `Question ${qq.QuestionID}`}
+                        </span>
+                        <span className="flex shrink-0 items-center gap-2 text-[12px] text-ink-3">
+                          <Badge tone="gray">{qq.category || qq.QuestionType || "Targeting"}</Badge>
+                          {ansCount} {ansCount === 1 ? "option" : "options"}
+                        </span>
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
             </section>
