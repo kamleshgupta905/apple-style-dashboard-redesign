@@ -222,6 +222,10 @@ function replaceUID(string $url, string $uid, string $projectId = '', string $st
     }
 
     $placeholders = [
+        '[%%pid%%]',
+        '%%pid%%',
+        '[%%PID%%]',
+        '%%PID%%',
         '[#UID#]',
         '[UID]',
         '[%UID%]',
@@ -285,6 +289,48 @@ function buildHashedRedirectUrl(string $baseUrl, string $secretKey = 'mx_secret_
     $hash = computeSha3Hash($baseUrl, $secretKey);
     $sep = (strpos($baseUrl, '?') !== false) ? '&' : '?';
     return $baseUrl . $sep . 'hash=' . $hash;
+}
+
+/**
+ * Verify inbound client redirect/postback HMAC hash (e.g., Jasper Colin ProCRM HMAC-SHA256).
+ * Algorithm: replace the value of `hash` parameter in the raw incoming URL with empty string
+ * (keeping `hash=` in place), compute lowercase hex HMAC digest with secretKey, and compare.
+ */
+function verifyClientRedirectHmac(string $secretKey, string $algorithm = 'hmac-sha256', string $hashParam = 'hash'): array {
+    $provided = trim((string)($_GET[$hashParam] ?? $_GET['sig'] ?? $_GET['hmac'] ?? ''));
+    if ($provided === '' || trim($secretKey) === '' || strtolower($algorithm) === 'none') {
+        return ['checked' => false, 'valid' => true];
+    }
+
+    $scheme = (isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] === 'on') ? 'https' : 'http';
+    $host = $_SERVER['HTTP_HOST'] ?? 'api.vmhgroupsmr.com';
+    $reqUri = $_SERVER['REQUEST_URI'] ?? '';
+    $fullUrl = $scheme . '://' . $host . $reqUri;
+
+    $algLow = strtolower(trim($algorithm));
+    $phpAlgo = 'sha256';
+    if (str_contains($algLow, 'sha3')) $phpAlgo = 'sha3-256';
+    elseif (str_contains($algLow, 'sha1')) $phpAlgo = 'sha1';
+    elseif (str_contains($algLow, 'md5')) $phpAlgo = 'md5';
+    elseif (str_contains($algLow, 'sha512')) $phpAlgo = 'sha512';
+
+    $pattern = '/([?&]' . preg_quote($hashParam, '/') . '=)([^&#]*)/i';
+    $signedUrl = preg_match($pattern, $fullUrl)
+        ? preg_replace($pattern, '$1', $fullUrl, 1)
+        : $fullUrl;
+
+    $expected = hash_hmac($phpAlgo, (string)$signedUrl, $secretKey);
+    if (hash_equals(strtolower($expected), strtolower($provided))) {
+        return ['checked' => true, 'valid' => true, 'algorithm' => $phpAlgo];
+    }
+
+    // Fallback check when URL uses sha3-256/plain or stripped query param
+    $stripped = rtrim((string)preg_replace('/([?&](?:hash|sig|hmac)=[^&#]*)/i', '', $fullUrl), '?&');
+    if (hash_equals(strtolower(hash($phpAlgo, $stripped . $secretKey)), strtolower($provided))) {
+        return ['checked' => true, 'valid' => true, 'algorithm' => $phpAlgo];
+    }
+
+    return ['checked' => true, 'valid' => false, 'algorithm' => $phpAlgo, 'expected' => $expected];
 }
 
 // -------------------------------------------------------------
@@ -883,13 +929,71 @@ if ($normalizedRoute === 'supplier/getSurveyStats' || $normalizedRoute === 'supp
 
 if ($normalizedRoute === 's2s/callback' || $normalizedRoute === 's2s') {
     header('Content-Type: application/json; charset=utf-8');
+    $clientCode = trim((string)($_GET['client'] ?? $body['client'] ?? ''));
+    $uid = trim((string)($_GET['rid'] ?? $_GET['uid'] ?? $_GET['pid'] ?? $body['rid'] ?? $body['uid'] ?? ''));
+    $surveyId = trim((string)($_GET['pid'] ?? $_GET['surveyid'] ?? $body['pid'] ?? $body['surveyId'] ?? ''));
+    $rawSt = strtolower(trim((string)($_GET['status'] ?? $body['status'] ?? 'complete')));
+    $statusMap = [
+        '10' => 'Complete', '1' => 'Complete', 'complete' => 'Complete',
+        '20' => 'Terminates', '2' => 'Terminates', 'terminate' => 'Terminates',
+        '30' => 'Quota Full', '3' => 'Quota Full', 'quotafull' => 'Quota Full', 'overquota' => 'Quota Full',
+        '40' => 'Security Terminate', '4' => 'Security Terminate', 'quality_terminate' => 'Security Terminate', 'security' => 'Security Terminate'
+    ];
+    $dbStatus = $statusMap[$rawSt] ?? 'Complete';
+
+    $hashResult = ['checked' => false, 'valid' => true];
+    if ($clientCode !== '' && !empty($_GET['hash'])) {
+        $activeClients = getActiveClientsForMarketplace(false);
+        foreach ($activeClients as $ac) {
+            if (strcasecmp((string)($ac['client_code'] ?? ''), $clientCode) === 0 || strcasecmp((string)($ac['client_name'] ?? ''), $clientCode) === 0) {
+                $sk = trim((string)($ac['secret_key'] ?? ''));
+                $alg = trim((string)($ac['hash_algorithm'] ?? 'hmac-sha256'));
+                if ($sk !== '') {
+                    $hashResult = verifyClientRedirectHmac($sk, $alg, 'hash');
+                }
+                break;
+            }
+        }
+    }
+
+    if (!$hashResult['valid']) {
+        http_response_code(403);
+        recordFraud([
+            'uid' => $uid ?: 'UNKNOWN',
+            'project_id' => $surveyId ?: $clientCode,
+            'vendor_id' => 'S2S',
+            'reason' => 'S2S Postback HMAC signature mismatch (' . ($clientCode ?: 'unknown') . ')',
+            'risk_score' => 95,
+            'ip_address' => $_SERVER['REMOTE_ADDR'] ?? '127.0.0.1',
+            'device' => 'Server-to-Server'
+        ]);
+        echo json_encode(['success' => false, 'status' => 403, 'message' => 'Invalid S2S HMAC signature']);
+        exit;
+    }
+
+    if ($uid !== '') {
+        updateLeadStatus($uid, $dbStatus, 60, 'S2S Postback verified (' . ($clientCode ?: 'partner') . ')');
+        $db = getDbConnection();
+        if ($db) {
+            try {
+                $db->prepare("UPDATE leads SET status = ?, end_time = NOW() WHERE (lead_id = ? OR username = ?)")
+                   ->execute([$dbStatus, $uid, $uid]);
+            } catch (Throwable $e) {}
+        }
+    }
+
     echo json_encode([
         'success' => true,
         'status' => 200,
         'message' => 'S2S Postback verified and processed successfully',
+        'hashVerified' => $hashResult['checked'],
         'received' => [
             'timestamp' => time(),
-            'payload' => $body
+            'client' => $clientCode,
+            'uid' => $uid,
+            'surveyId' => $surveyId,
+            'mappedStatus' => $dbStatus,
+            'payload' => !empty($body) ? $body : $_GET
         ]
     ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
     exit;
@@ -2334,6 +2438,41 @@ if (
     $timeSpent = max(1, time() - $startTime);
     $isTest = !empty($_GET['test']) || str_starts_with(strtoupper($uid), 'TEST_') || !empty($_GET['simulate']);
 
+    // Client Redirect HMAC Hash Verification (e.g. Jasper Colin / SurveySherpa / MarketXcel)
+    $isHashMismatch = false;
+    $hashMismatchReason = '';
+    if (!empty($_GET['hash']) && preg_match('#^redirects/c/([^/]+)/#i', $normalizedRoute, $cm)) {
+        $redirectClientCode = urldecode($cm[1]);
+        $activeClients = getActiveClientsForMarketplace(false);
+        foreach ($activeClients as $ac) {
+            if (
+                strcasecmp((string)($ac['client_code'] ?? ''), $redirectClientCode) === 0 ||
+                strcasecmp((string)($ac['client_name'] ?? ''), $redirectClientCode) === 0
+            ) {
+                $sk = trim((string)($ac['secret_key'] ?? ''));
+                $alg = trim((string)($ac['hash_algorithm'] ?? 'none'));
+                if ($sk !== '' && strtolower($alg) !== 'none') {
+                    $hv = verifyClientRedirectHmac($sk, $alg, 'hash');
+                    if (!$hv['valid']) {
+                        $isHashMismatch = true;
+                        $statusParam = 'security';
+                        $hashMismatchReason = "Redirect HMAC mismatch ({$redirectClientCode}, {$alg})";
+                        recordFraud([
+                            'uid' => $uid ?: 'UNKNOWN',
+                            'project_id' => $surveyId,
+                            'vendor_id' => $vendorId,
+                            'reason' => $hashMismatchReason,
+                            'risk_score' => 98,
+                            'ip_address' => $_SERVER['REMOTE_ADDR'] ?? '127.0.0.1',
+                            'device' => 'Respondent'
+                        ]);
+                    }
+                }
+                break;
+            }
+        }
+    }
+
     // Speeder LOI Validation: if marked Complete but finished in < 30% LOI (or < 45s), disqualify as Security Terminate
     $isSpeeder = false;
     if ($statusParam === 'complete' && !empty($policy['speederCheck']) && !$isTest) {
@@ -2369,7 +2508,7 @@ if (
     $dbStatus = $statusDbMap[$statusParam] ?? 'Complete';
 
     // Update Lead Record in Native JSON Store & DB
-    $fraudReason = $isSpeeder ? "Speeder Violation ({$timeSpent}s)" : null;
+    $fraudReason = $isHashMismatch ? $hashMismatchReason : ($isSpeeder ? "Speeder Violation ({$timeSpent}s)" : null);
     if (!empty($uid)) {
         updateLeadStatus($uid, $dbStatus, $timeSpent, $fraudReason);
     }
@@ -2825,20 +2964,33 @@ function normalizeExternalClientSurvey(array $r, array $client): ?array {
     $cCode = trim((string)($client['client_code'] ?? $cName));
     $cId   = $client['id'] ?? null;
 
-    $rawName = trim((string)($r['survey_name'] ?? $r['Name'] ?? $r['name'] ?? $r['project_name'] ?? ''));
-    if ($rawName === '' || $rawName === $sid) {
-        $langLabel = trim((string)($r['language'] ?? $r['LanguageCode'] ?? ''));
-        $rawName = $langLabel !== '' ? "{$cName} #{$sid} ({$langLabel})" : "{$cName} Study #{$sid}";
-    }
-
-    $liveUrl = trim((string)($r['live_url'] ?? $r['SurveyUrl'] ?? $r['url'] ?? $r['LiveLink'] ?? ''));
     $lang    = trim((string)($r['language'] ?? $r['LanguageCode'] ?? 'English'));
     $country = trim((string)($r['country'] ?? 'Global'));
     if ($country === 'Global' && preg_match('/^([A-Z]{2})\b/', $lang, $cm)) {
         $country = $cm[1];
     }
 
-    $target = (int)($r['totalRequired'] ?? $r['TotalCompleteRequired'] ?? $r['complete_required'] ?? $r['Completes'] ?? $r['quota'] ?? 0);
+    $rawName = trim((string)($r['survey_name'] ?? $r['Name'] ?? $r['name'] ?? $r['project_name'] ?? ''));
+    if ($rawName === '' || $rawName === $sid) {
+        if ($country !== '' && $country !== 'Global') {
+            $rawName = "{$cName} · {$country} {$lang} ({$sid})";
+        } elseif ($lang !== '') {
+            $rawName = "{$cName} #{$sid} ({$lang})";
+        } else {
+            $rawName = "{$cName} Study #{$sid}";
+        }
+    }
+
+    $liveUrl = trim((string)($r['live_url'] ?? $r['liveUrl'] ?? $r['SurveyUrl'] ?? $r['url'] ?? $r['LiveLink'] ?? ''));
+    $deviceStr = 'Both';
+    if (!empty($r['deviceTypes']) && is_array($r['deviceTypes'])) {
+        $deviceStr = implode(', ', $r['deviceTypes']);
+    } elseif (!empty($r['Device'])) {
+        $deviceStr = (string)$r['Device'];
+    }
+
+    $target = (int)($r['totalRequired'] ?? $r['TotalCompleteRequired'] ?? $r['complete_required'] ?? $r['Completes'] ?? $r['n'] ?? $r['remainingN'] ?? $r['quota'] ?? 0);
+    $needed = (int)($r['completesNeeded'] ?? $r['remainingN'] ?? $target);
     $status = trim((string)($r['status'] ?? 'Live'));
     if (strtolower($status) === 'active') $status = 'Live';
 
@@ -2854,7 +3006,7 @@ function normalizeExternalClientSurvey(array $r, array $client): ?array {
         'loi' => (int)($r['loi'] ?? $r['Loi'] ?? $r['LOI'] ?? 0),
         'ir' => (float)($r['ir'] ?? $r['Ir'] ?? $r['IR'] ?? 0),
         'totalRequired' => $target,
-        'completesNeeded' => $target,
+        'completesNeeded' => $needed,
         'status' => $status ?: 'Live',
         'client' => $cName,
         'client_name' => $cName,
@@ -2862,10 +3014,13 @@ function normalizeExternalClientSurvey(array $r, array $client): ?array {
         'clientCode' => $cCode,
         'language' => $lang ?: '—',
         'country' => $country ?: 'Global',
-        'studyType' => trim((string)($r['studyType'] ?? $r['StudyTypes'] ?? 'Partner API')),
+        'Device' => $deviceStr,
+        'studyType' => trim((string)($r['studyType'] ?? $r['StudyTypes'] ?? $r['category'] ?? 'Partner API')),
         'live_url' => $liveUrl,
-        'SurveyCreatedAt' => $r['created_at'] ?? $r['LastUpdatedOnUTC'] ?? $r['createdAt'] ?? null,
-        'createdAt' => $r['created_at'] ?? $r['LastUpdatedOnUTC'] ?? $r['createdAt'] ?? null,
+        'test_url' => trim((string)($r['testUrl'] ?? $r['test_url'] ?? '')),
+        'SurveyEndDate' => $r['SurveyEndDate'] ?? $r['endDate'] ?? null,
+        'SurveyCreatedAt' => $r['created_at'] ?? $r['LastUpdatedOnUTC'] ?? $r['allocatedAt'] ?? $r['createdAt'] ?? null,
+        'createdAt' => $r['created_at'] ?? $r['LastUpdatedOnUTC'] ?? $r['allocatedAt'] ?? $r['createdAt'] ?? null,
         'is_cloned' => false
     ];
 }
@@ -2891,8 +3046,9 @@ function fetchPartnerClientFeed(array $client, bool $forceRefresh = false): arra
 
     $isSherpa = ($apiType === 'surveysherpa' || stripos($feedUrl, 'surveysherpa.com') !== false || strtoupper($cCode) === 'SS');
     $isTnb    = ($apiType === 'tnb' || stripos($feedUrl, 'tnbglobalconnect.com') !== false || stripos($cCode, 'TNB') !== false);
+    $isJasper = ($apiType === 'jaspercolin' || stripos($feedUrl, 'jaspercolin.com') !== false || stripos($cCode, 'JASPER') !== false);
 
-    if (($isSherpa || $isTnb) && $token === '') {
+    if (($isSherpa || $isTnb || $isJasper) && $token === '') {
         return [];
     }
 
@@ -2903,11 +3059,13 @@ function fetchPartnerClientFeed(array $client, bool $forceRefresh = false): arra
         if (is_array($cached)) return $cached;
     }
 
-    $headers = ['Accept: application/json'];
+    $headers = ['Accept: application/json', 'Content-Type: application/json'];
     if ($isSherpa) {
         $headers[] = 'access-key: ' . $token;
     } elseif ($isTnb) {
         $headers[] = 'ob-partner-access-key: ' . $token;
+    } elseif ($isJasper) {
+        $headers[] = 'x-api-key: ' . $token;
     } elseif ($token !== '') {
         $headers[] = 'Authorization: Bearer ' . $token;
         $headers[] = 'access-key: ' . $token;
@@ -3139,8 +3297,70 @@ if ($normalizedRoute === 'zamplia/sync') {
     exit;
 }
 
-if (preg_match('#^zamplia/details/(\w+)#', $normalizedRoute, $m)) {
-    $surveyId = $m[1];
+function jcSupplierRequest(string $endpointPath): array {
+    $clients = getActiveClientsForMarketplace(false);
+    $jcClient = null;
+    foreach ($clients as $c) {
+        $at = strtolower(trim((string)($c['api_type'] ?? '')));
+        $fu = strtolower(trim((string)($c['feed_api_url'] ?? '')));
+        $cc = strtolower(trim((string)($c['client_code'] ?? '')));
+        if ($at === 'jaspercolin' || str_contains($fu, 'jaspercolin.com') || str_contains($cc, 'jasper')) {
+            $jcClient = $c;
+            break;
+        }
+    }
+    $token = trim((string)($jcClient['api_token'] ?? ''));
+    if ($token === '') {
+        return ['success' => false, 'data' => null];
+    }
+    $base = 'https://supplier.jaspercolin.com/api/supplier/service/v1/suppliers';
+    $url = $base . '/' . ltrim($endpointPath, '/');
+    $ch = curl_init();
+    curl_setopt($ch, CURLOPT_URL, $url);
+    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+    curl_setopt($ch, CURLOPT_TIMEOUT, 6);
+    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 3);
+    curl_setopt($ch, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4);
+    curl_setopt($ch, CURLOPT_HTTPHEADER, ['x-api-key: ' . $token, 'Content-Type: application/json']);
+    $resp = curl_exec($ch);
+    $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    curl_close($ch);
+    $decoded = json_decode((string)$resp, true);
+    if ($code >= 200 && $code < 300 && is_array($decoded)) {
+        return $decoded;
+    }
+    return ['success' => false, 'data' => null];
+}
+
+if (preg_match('#^zamplia/details/([^/?]+)#', $normalizedRoute, $m)) {
+    $surveyId = urldecode($m[1]);
+    if (stripos($surveyId, 'JC') === 0 || str_contains($surveyId, '-')) {
+        $jcDet  = jcSupplierRequest('supply/getAllocatedSurveysBySurveyId/' . rawurlencode($surveyId));
+        $jcTarg = jcSupplierRequest('supply/getSurveyTargeting/' . rawurlencode($surveyId));
+        $jcQ    = jcSupplierRequest('supply/getQuotaForSurvey/' . rawurlencode($surveyId));
+        if (!empty($jcDet['data']) || !empty($jcTarg['data']) || !empty($jcQ['data'])) {
+            $normQuals = array_map(function ($q) {
+                return [
+                    'QuestionID' => $q['questionId'] ?? $q['question'] ?? '',
+                    'QuestionType' => $q['category'] ?? 'Targeting',
+                    'question' => $q['question'] ?? ($q['questionId'] ?? ''),
+                    'category' => $q['category'] ?? 'Targeting',
+                    'options' => $q['options'] ?? [],
+                    'AnswerCodes' => $q['options'] ?? $q['optionDetails'] ?? []
+                ];
+            }, is_array($jcTarg['data'] ?? null) ? $jcTarg['data'] : []);
+            echo json_encode([
+                'success' => true,
+                'data' => [
+                    'survey' => $jcDet['data'] ?? null,
+                    'qualifications' => $normQuals,
+                    'quotas' => $jcQ['data'] ?? []
+                ]
+            ]);
+            exit;
+        }
+    }
+
     $details = zampliaRequest('/Surveys/GetSurveyById', ['SurveyId' => $surveyId]);
     $quals   = zampliaRequest('/Surveys/GetSurveyQualifications', ['SurveyId' => $surveyId]);
     $quotas  = zampliaRequest('/Surveys/GetSurveyQuotas', ['SurveyId' => $surveyId]);
@@ -3156,14 +3376,28 @@ if (preg_match('#^zamplia/details/(\w+)#', $normalizedRoute, $m)) {
     exit;
 }
 
-if (preg_match('#^zamplia/qualifications/(\w+)#', $normalizedRoute, $m)) {
-    $surveyId = $m[1];
+if (preg_match('#^zamplia/qualifications/([^/?]+)#', $normalizedRoute, $m)) {
+    $surveyId = urldecode($m[1]);
+    if (stripos($surveyId, 'JC') === 0 || str_contains($surveyId, '-')) {
+        $jcTarg = jcSupplierRequest('supply/getSurveyTargeting/' . rawurlencode($surveyId));
+        if (!empty($jcTarg['success'])) {
+            echo json_encode($jcTarg);
+            exit;
+        }
+    }
     echo json_encode(zampliaRequest('/Surveys/GetSurveyQualifications', ['SurveyId' => $surveyId]));
     exit;
 }
 
-if (preg_match('#^zamplia/quotas/(\w+)#', $normalizedRoute, $m)) {
-    $surveyId = $m[1];
+if (preg_match('#^zamplia/quotas/([^/?]+)#', $normalizedRoute, $m)) {
+    $surveyId = urldecode($m[1]);
+    if (stripos($surveyId, 'JC') === 0 || str_contains($surveyId, '-')) {
+        $jcQ = jcSupplierRequest('supply/getQuotaForSurvey/' . rawurlencode($surveyId));
+        if (!empty($jcQ['success'])) {
+            echo json_encode($jcQ);
+            exit;
+        }
+    }
     echo json_encode(zampliaRequest('/Surveys/GetSurveyQuotas', ['SurveyId' => $surveyId]));
     exit;
 }
