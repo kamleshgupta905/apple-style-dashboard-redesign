@@ -226,6 +226,8 @@ function replaceUID(string $url, string $uid, string $projectId = '', string $st
         '%%pid%%',
         '[%%PID%%]',
         '%%PID%%',
+        '[#transaction_id#]',
+        '[#userid#]',
         '[#UID#]',
         '[UID]',
         '[%UID%]',
@@ -1064,7 +1066,14 @@ if (!$isPublic) {
 // -------------------------------------------------------------
 // 0. Universal Auth & Permissions Verification (MySQL `users` & `menu_permissions`)
 // -------------------------------------------------------------
+if ($normalizedRoute === 'compliance') {
+    require_once __DIR__ . '/compliance.php';
+    handleCompliance($method);
+}
+
 if ($normalizedRoute === 'auth/login' || $normalizedRoute === 'login') {
+    $recordUser = 0;
+    $legacyFallback = false;
     $db = getDbConnection();
     $inputUser = trim($body['username'] ?? '');
     $inputPass = (string)($body['password'] ?? '');
@@ -1112,7 +1121,7 @@ if ($normalizedRoute === 'auth/login' || $normalizedRoute === 'login') {
                     ($u['username'] === 'admin' && ($inputPass === 'admin@123' || $inputPass === 'admin' || $inputPass === 'Jelly'))
                 ) {
                     $passValid = true;
-                    $needsRehash = true;
+                    $legacyFallback = true;
                 }
 
                 if ($passValid) {
@@ -1146,6 +1155,7 @@ if ($normalizedRoute === 'auth/login' || $normalizedRoute === 'login') {
                     $u['menu_permissions'] = $menuIds;
                     $u['granular_permissions'] = $granular;
                     $authenticatedUser = $u;
+                    if (!$legacyFallback) $recordUser = (int)$u['id'];
                 }
             }
         } catch (Throwable $e) {}
@@ -1199,6 +1209,8 @@ if ($normalizedRoute === 'auth/login' || $normalizedRoute === 'login') {
     // Admin access now requires a real row in `users` with a valid password.
 
     if ($authenticatedUser) {
+        require_once __DIR__ . '/compliance.php';
+        complianceLogin($recordUser);
         if ($db) {
             logActivity($db, 'users', $authenticatedUser['id'], 'User Login Successful', ['username' => $authenticatedUser['username']], $authenticatedUser['id']);
         }
@@ -3220,12 +3232,14 @@ function getMergedSurveysWithDbProjects($zampliaSurveys = [], $partnerSurveys = 
         }
     }
 
-    if (!empty($urlMap)) {
+    if (!empty($urlMap) || is_file(sys_get_temp_dir() . '/smr_feed_urls_cache.json')) {
         @file_put_contents(sys_get_temp_dir() . '/smr_feed_urls_cache.json', json_encode($urlMap), LOCK_EX);
     }
 
     return $result;
 }
+
+require_once __DIR__ . '/tnb.php';
 
 function fetchAllMarketplaceSurveys(bool $forceRefresh = false): array {
     global $CACHE_FILE;
@@ -3265,8 +3279,11 @@ function fetchAllMarketplaceSurveys(bool $forceRefresh = false): array {
 
     $partnerList = [];
     $clientCounts = ['Zamplia Global' => count($zampliaList)];
+    $tnb = null;
     foreach ($activeClients as $client) {
-        $items = fetchPartnerClientFeed($client, $forceRefresh);
+        $items = strtoupper(trim($client['client_code'] ?? '')) === 'TNB_GLOBAL'
+            ? tnbFeed($client, $forceRefresh, $tnb)
+            : fetchPartnerClientFeed($client, $forceRefresh);
         if (!empty($items)) {
             $cLabel = trim((string)($client['client_name'] ?? 'Partner'));
             $clientCounts[$cLabel] = ($clientCounts[$cLabel] ?? 0) + count($items);
@@ -3275,13 +3292,30 @@ function fetchAllMarketplaceSurveys(bool $forceRefresh = false): array {
     }
 
     $merged = getMergedSurveysWithDbProjects($zampliaList, $partnerList);
-    return ['merged' => $merged, 'clientCounts' => $clientCounts];
+    return ['merged' => $merged, 'clientCounts' => $clientCounts, 'tnb' => $tnb];
+}
+
+if ($normalizedRoute === 'zamplia/tnb-status') {
+    $status = null;
+    foreach (getActiveClientsForMarketplace() as $client) {
+        if (strtoupper(trim($client['client_code'] ?? '')) === 'TNB_GLOBAL') {
+            tnbFeed($client, false, $status);
+            break;
+        }
+    }
+    echo json_encode(['success' => true, 'data' => $status]);
+    exit;
+}
+
+if (preg_match('#^zamplia/(details|qualifications|quotas)/TNB-([0-9]+)$#', $normalizedRoute, $parts)) {
+    tnbDetails($parts[1], $parts[2]);
+    exit;
 }
 
 if ($normalizedRoute === 'zamplia' || $normalizedRoute === 'zamplia/surveys') {
     $res = fetchAllMarketplaceSurveys(false);
     $merged = $res['merged'];
-    echo json_encode(['success' => true, 'data' => $merged, 'total' => count($merged), 'clientCounts' => $res['clientCounts']]);
+    echo json_encode(['success' => true, 'data' => $merged, 'total' => count($merged), 'clientCounts' => $res['clientCounts'], 'tnb' => $res['tnb']]);
     exit;
 }
 
@@ -3293,7 +3327,7 @@ if ($normalizedRoute === 'zamplia/sync') {
         if ($cnt > 0) $parts[] = "{$k}: {$cnt}";
     }
     $msg = 'Synced ' . count($merged) . ' live surveys' . (!empty($parts) ? ' (' . implode(', ', $parts) . ')' : '') . '.';
-    echo json_encode(['success' => true, 'message' => $msg, 'count' => count($merged), 'clientCounts' => $res['clientCounts']]);
+    echo json_encode(['success' => true, 'message' => $msg, 'count' => count($merged), 'clientCounts' => $res['clientCounts'], 'tnb' => $res['tnb']]);
     exit;
 }
 

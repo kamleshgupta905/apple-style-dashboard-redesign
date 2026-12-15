@@ -1,3 +1,4 @@
+import { RecordFields, useRecords } from "../components/Compliance";
 import { useEffect, useMemo, useState } from "react";
 import { Building2, Eye, EyeOff, Pencil, Plug, Plus, ShieldCheck, Trash2, Link2, Copy, Check } from "lucide-react";
 import { api, type Client } from "../lib/api";
@@ -41,8 +42,20 @@ export function normalizeClientApiType(rawType?: string, name?: string, code?: s
   return "custom";
 }
 
-function getClientFeedStatus(c: Client): { label: string; tone: "green" | "orange" | "gray" } {
+type TnbStatus = { ok: boolean; count: number; received: number; http: number };
+function tnbLabel(status?: TnbStatus | null) {
+  if (!status) return "Feed unavailable";
+  if (status.ok) return status.received + " received · " + status.count + " live";
+  return [401, 403].includes(status.http) ? "Access denied" : "Feed unavailable";
+}
+
+function getClientFeedStatus(c: Client, tnb?: TnbStatus | null, loading?: boolean): { label: string; tone: "green" | "orange" | "gray" } {
   const apiType = normalizeClientApiType(c.api_type, c.client_name, c.client_code, c.feed_api_url);
+  if (c.client_code === "TNB_GLOBAL") {
+    if (!["Y", "Active"].includes(c.status || "")) return { label: "Paused", tone: "gray" };
+    if (loading) return { label: "Checking feed…", tone: "gray" };
+    return { label: tnbLabel(tnb), tone: tnb?.ok ? "green" : "orange" };
+  }
   if (apiType === "zamplia") return { label: "Live Feed Connected", tone: "green" };
   const feed = (c.feed_api_url || "").trim();
   const token = (c.api_token || "").trim();
@@ -101,6 +114,10 @@ export function Clients() {
   const canCreate = isAdmin || can(PERMS.CLIENTS_CREATE) || can(PERMS.CLIENTS);
 
   const q = useQuery(async () => (await api.get<{ data: Client[] }>("/clients")).data || [], []);
+  const tnb = useQuery(async () => {
+    if (!q.data?.some(c => c.client_code === "TNB_GLOBAL")) return null;
+    return (await api.get<{ data: TnbStatus | null }>("/zamplia/tnb-status")).data;
+  }, [q.data]);
   const [search, setSearch] = useState("");
   const [open, setOpen] = useState<Client | null>(null);
   const [form, setForm] = useState<null | { id?: number; values: typeof blank }>(null);
@@ -272,7 +289,7 @@ export function Clients() {
                   <dt className="text-ink-3">Feed</dt>
                   <dd>
                     {(() => {
-                      const fs = getClientFeedStatus(c);
+                      const fs = getClientFeedStatus(c, tnb.data, tnb.loading);
                       return <Badge tone={fs.tone}>{fs.label}</Badge>;
                     })()}
                   </dd>
@@ -417,6 +434,12 @@ function ClientDrawer({
     setTesting(true);
     setResult(null);
     try {
+      if (c.client_code === "TNB_GLOBAL") {
+        const { tnb } = await api.get("/zamplia/sync");
+        if (!tnb?.ok) throw new Error(tnbLabel(tnb));
+        setResult({ result: { status: tnbLabel(tnb) } });
+        return;
+      }
       const r = await api.post<any>("/clients/test-handshake", {
         client_code: c.client_code,
         clientCode: c.client_code,
@@ -526,7 +549,7 @@ function ClientDrawer({
               <div className="divide-y divide-line overflow-hidden rounded-2xl border border-line text-[14px]">
                 <div className="flex items-center justify-between gap-3 px-4 py-3">
                   <span className="text-ink-3">API token</span>
-                  <span className="min-w-0 truncate font-mono text-[13px]">{c.api_token ? (reveal ? c.api_token : mask(c.api_token as string)) : "—"}</span>
+                  <span className="min-w-0 truncate font-mono text-[13px]">{c.client_code === "TNB_GLOBAL" ? "Stored on server" : c.api_token ? (reveal ? c.api_token : mask(c.api_token as string)) : "—"}</span>
                 </div>
                 <div className="flex items-center justify-between gap-3 px-4 py-3">
                   <span className="text-ink-3">Hash algorithm</span>
@@ -607,6 +630,7 @@ function ClientForm({
   onSaved: () => void;
 }) {
   const { toast } = useFeedback();
+  const records = useRecords("client", state, state?.id);
   const [v, setV] = useState(blank);
   const [busy, setBusy] = useState(false);
   const [manualCode, setManualCode] = useState(false);
@@ -724,12 +748,13 @@ function ClientForm({
         security_enabled: Number(v.security_enabled) ? 1 : 0,
         status: v.status === "Y" || v.status === "Active" ? "Y" : "N",
       };
-      if (state?.id) {
+      const documents = records.prepare();
+      if (state?.id && !records.savedId) {
         await api.put(`/clients/${state.id}`, { id: state.id, ...body });
-      } else {
-        await api.post("/clients", body);
       }
-      toast(state?.id ? "Client updated successfully" : `Client "${v.client_name}" onboarded successfully!`, "success");
+      const created = !state?.id && !records.savedId ? await api.post("/clients", body) : null;
+      await records.save(documents, created?.data?.id);
+      toast(state?.id ? "Client updated" : "Client added", "success");
       onSaved();
     } catch (e: any) {
       toast(e.message, "error");
@@ -743,15 +768,14 @@ function ClientForm({
       open={!!state}
       onClose={onClose}
       size="lg"
-      title={state?.id ? `Edit Client: ${v.client_name || ""}` : "Client Onboarding & 3-API Hub"}
-      subtitle="Configure 4 Inbound Redirects and ingest the client's 3 API endpoints"
+      title={state?.id ? `Edit client · ${v.client_name || ""}` : "Add client"}
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>
           <Button loading={busy} onClick={save} icon={<Building2 size={16} />}>
-            {state?.id ? "Save changes" : "Save & Onboard Client"}
+            {records.savedId ? "Retry saving records" : state?.id ? "Save changes" : "Add client"}
           </Button>
         </>
       }
@@ -837,6 +861,7 @@ function ClientForm({
           <Field label="Client Code / Identifier" hint="Unique short slug for URLs">
             <Input
               value={v.client_code}
+              readOnly={state?.values.client_code === "TNB_GLOBAL"}
               onChange={(e) => {
                 setManualCode(true);
                 setV((p) => ({ ...p, client_code: e.target.value.replace(/\s+/g, "_").toUpperCase() }));
@@ -855,7 +880,7 @@ function ClientForm({
           </Field>
 
           <Field label="API Architecture">
-            <Select value={v.api_type} onChange={handleApiTypeChange}>
+            <Select value={v.api_type} disabled={state?.values.client_code === "TNB_GLOBAL"} onChange={handleApiTypeChange}>
               <option value="custom">Custom / Standard Partner API</option>
               <option value="jaspercolin">Jasper Colin (ProCRM API)</option>
               <option value="tnb">TNB Global Connect API</option>
@@ -883,6 +908,8 @@ function ClientForm({
           </Field>
         </div>
 
+        <RecordFields form={records} />
+
         {/* Section C: Client's API Endpoints & Docs (Received from Client) */}
         <div className="rounded-2xl border border-line bg-fill/40 p-4 space-y-3">
           <div className="flex items-center justify-between gap-2">
@@ -898,6 +925,7 @@ function ClientForm({
             <Field label="1. Supply / Project Feed API URL" hint="Endpoint or supply spec URL provided by this client">
               <Input
                 value={v.feed_api_url}
+                readOnly={state?.values.client_code === "TNB_GLOBAL"}
                 onChange={(e) => setV((p) => ({ ...p, feed_api_url: e.target.value }))}
                 placeholder="https://api.clientdomain.com/supply/projects"
                 className="font-mono text-[12px]"
@@ -916,6 +944,7 @@ function ClientForm({
             <Field label="3. Master Data / Qualifications URL (Optional)">
               <Input
                 value={v.master_data_url}
+                readOnly={state?.values.client_code === "TNB_GLOBAL"}
                 onChange={(e) => setV((p) => ({ ...p, master_data_url: e.target.value }))}
                 placeholder="https://api.clientdomain.com/master-data"
                 className="font-mono text-[12px]"
@@ -951,7 +980,9 @@ function ClientForm({
             </Field>
           </div>
 
-          <Field
+          {v.client_code === "TNB_GLOBAL" ? (
+            <p className="text-sm text-ink-2">The TNB access key is stored on the server.</p>
+          ) : <Field
             label="Client API Token / Access Key (Optional)"
             hint={
               v.api_type === "jaspercolin"
@@ -969,7 +1000,7 @@ function ClientForm({
               placeholder="Paste token provided by this client"
               className="font-mono text-[12px]"
             />
-          </Field>
+          </Field>}
 
           <div className="flex items-center justify-between rounded-2xl bg-fill px-4 py-3">
             <div>

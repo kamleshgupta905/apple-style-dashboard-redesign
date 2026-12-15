@@ -1,3 +1,4 @@
+import { CompanyProfile } from "../components/Compliance";
 import { useMemo, useState } from "react";
 import { Eye, EyeOff, KeyRound, Layers, LogOut, Moon, RotateCcw, Sun, Zap } from "lucide-react";
 import { api, type AuthUser } from "../lib/api";
@@ -106,6 +107,8 @@ export function Settings({ user, dark, onSetDark, onLogout }: { user: AuthUser; 
             Sign out
           </Button>
         </Card>
+
+        <CompanyProfile />
 
         <Card className="p-5 sm:p-6">
           <SectionTitle title="Appearance" hint="Applies instantly on this device" />

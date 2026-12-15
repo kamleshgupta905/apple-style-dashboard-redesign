@@ -6,11 +6,16 @@ on:
       - main
   workflow_dispatch:
 
+concurrency:
+  group: hostinger-api-tool
+  cancel-in-progress: false
+
 permissions:
   contents: write
 
 jobs:
   build-and-deploy:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -24,6 +29,12 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Check frontend and PHP
+        run: |
+          npm run lint
+          php -l public/index.php
+          for file in public/api/*.php; do php -l "$file"; done
 
       - name: Build production bundle
         run: npm run build
@@ -61,6 +72,22 @@ jobs:
           keep_files: false
           force_orphan: false
 
-      - name: Trigger Hostinger Auto-Deployment Webhook
+      - name: Deploy to Hostinger
+        env:
+          DEPLOY_HOOK: ${{ secrets.HOSTINGER_API_TOOL_WEBHOOK }}
         run: |
-          curl -X POST "https://webhooks.hostinger.com/deploy/ee0428abcd7a6520a44de449c96b008f"
+          hook=$(printf '%s' "$DEPLOY_HOOK" | tr -d '\r\n')
+          curl --fail --silent --show-error --max-time 60 -X POST "$hook" -o /dev/null
+
+      - name: Verify the live API Tool
+        run: |
+          for i in {1..24}; do
+            if curl -fsS --max-time 12 "https://api.vmhgroupsmr.com/?build=$GITHUB_SHA" -o /tmp/live.html &&
+              cmp -s dist/index.html /tmp/live.html &&
+              curl -fsS --max-time 12 "https://api.vmhgroupsmr.com/api/index.php?route=health" | jq -e '.status == "OK"' > /dev/null; then
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "Could not verify the live build and gateway."
+          exit 1

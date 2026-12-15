@@ -42,6 +42,7 @@ const TOKEN_KEY = "smr_auth_token";
 const USER_KEY = "smr_auth_user";
 
 export interface AuthUser {
+  gatewayId?: number;
   id: number;
   name: string;
   username: string;
@@ -70,6 +71,13 @@ export const auth = {
     localStorage.setItem(USER_KEY, JSON.stringify(user));
   },
   clear: () => {
+    const current = auth.user();
+    if (current && window.location.hostname === "api.vmhgroupsmr.com") {
+      void fetch("/api/index.php?route=compliance&logout=1", {
+        method: "POST", keepalive: true,
+        headers: { "X-SMR-Auth": auth.token(), "X-SMR-User": String(current.gatewayId ?? current.id) },
+      }).catch(() => {});
+    }
     localStorage.removeItem(TOKEN_KEY);
     localStorage.removeItem(USER_KEY);
   },
@@ -157,6 +165,7 @@ export async function login(username: string, password: string) {
       { body: { username: username.trim(), password } }
     );
     if (res && res.token && res.user) {
+      res.user.gatewayId = res.user.id;
       auth.save(res.token, res.user);
       return res.user;
     }
@@ -410,12 +419,13 @@ export const api = {
     if (path.startsWith("/zamplia")) {
       try {
         const live = await request<T>("GET", path, { params });
-        const hasArrayData = Array.isArray((live as any)?.data) && (live as any).data.length > 0;
+        const hasArrayData = Array.isArray((live as any)?.data);
         const isDetailOrSync = path !== "/zamplia";
-        if (live && (live as any).success !== false && (hasArrayData || (isDetailOrSync && (live as any).data !== undefined))) {
+        if (live && (live as any).success !== false && (path === "/zamplia/sync" || hasArrayData || (isDetailOrSync && (live as any).data !== undefined))) {
           return live;
         }
-      } catch {
+      } catch (error) {
+        if (path === "/zamplia/sync" || path === "/zamplia/tnb-status" || path.includes("/TNB-")) throw error;
         // Gateway fallback to Supabase SQL
       }
     }

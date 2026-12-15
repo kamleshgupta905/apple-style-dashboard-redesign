@@ -1,3 +1,4 @@
+import { RecordFields, useRecords, useVendorFilter } from "../components/Compliance";
 import { useMemo, useState, useEffect } from "react";
 import {
   Ban,
@@ -253,10 +254,11 @@ export function Vendors() {
     };
   }, []);
 
+  const certificates = useVendorFilter(q.data);
   const rows = useMemo(() => {
     const t = search.toLowerCase();
-    return (q.data?.vendors || []).filter((v) => !t || v.name.toLowerCase().includes(t) || v.code.toLowerCase().includes(t));
-  }, [q.data, search]);
+    return (q.data?.vendors || []).filter((v) => certificates.matches(v.dbId) && (!t || v.name.toLowerCase().includes(t) || v.code.toLowerCase().includes(t)));
+  }, [q.data, search, certificates]);
 
   const allots = useMemo(() => {
     const t = search.toLowerCase();
@@ -435,7 +437,7 @@ export function Vendors() {
         }
       />
 
-      <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <div className="mb-5 flex flex-col flex-wrap gap-3 sm:flex-row sm:items-center sm:justify-between">
         <Segmented
           value={tab}
           onChange={setTab}
@@ -444,6 +446,7 @@ export function Vendors() {
             { value: "allot", label: "Allotments", count: q.data?.allotments.length },
           ]}
         />
+        {tab === "partners" && certificates.control}
         <SearchInput value={search} onChange={setSearch} placeholder={tab === "partners" ? "Search vendors" : "Search study or vendor"} className="sm:w-72" />
       </div>
 
@@ -856,6 +859,7 @@ function VendorForm({
 }) {
   const { toast } = useFeedback();
   const [tab, setTab] = useState<"general" | "countries" | "restrictions">("general");
+  const records = useRecords("vendor", state, state?.vendor?.dbId);
   const [showRedirects, setShowRedirects] = useState(false);
   const [countryFilter, setCountryFilter] = useState("");
   const [contactDraft, setContactDraft] = useState({ name: "", email: "", phone: "", role: "Account Manager" });
@@ -967,7 +971,8 @@ function VendorForm({
 
     setBusy(true);
     try {
-      await api.post("/manage/vendors", {
+      const documents = records.prepare();
+      const result = records.savedId ? null : await api.post("/manage/vendors", {
         id: state?.vendor?.dbId,
         vendor_code: code,
         vendor_id: code,
@@ -992,7 +997,7 @@ function VendorForm({
         blocked_clients: v.blocked_clients,
         contacts: v.contacts,
       });
-      if (!state?.vendor) {
+      if (!records.savedId && !state?.vendor) {
         try {
           const { generateAccessKey32, saveVendorApiKeyOverride } = await import("../lib/partnerKey");
           await saveVendorApiKeyOverride(code, generateAccessKey32());
@@ -1000,6 +1005,7 @@ function VendorForm({
           console.warn("Access key auto-provision skipped:", err);
         }
       }
+      await records.save(documents, result?.data?.id);
       toast(state?.vendor ? "Vendor panel updated" : `Vendor panel added (${code})`);
       onSaved();
     } catch (e: any) {
@@ -1014,15 +1020,14 @@ function VendorForm({
       open={!!state}
       onClose={onClose}
       size="lg"
-      title={state?.vendor ? "Edit Supply Vendor Panel" : "Add Supply Vendor Panel"}
-      subtitle="Configure supplier profile, entry routes, and 4 callback redirects."
+      title={state?.vendor ? "Edit vendor" : "Add vendor"}
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>
           <Button loading={busy} onClick={save} icon={state?.vendor ? undefined : <Plus size={16} />}>
-            {state?.vendor ? "Save Vendor Panel" : "Create Vendor"}
+            {records.savedId ? "Retry saving records" : state?.vendor ? "Save changes" : "Add vendor"}
           </Button>
         </>
       }
@@ -1215,6 +1220,8 @@ function VendorForm({
                 </Select>
               </Field>
             </div>
+
+            <RecordFields form={records} />
 
             {/* Collapsible 4 Callback Redirects */}
             <div className="border-t border-line/60 pt-3">

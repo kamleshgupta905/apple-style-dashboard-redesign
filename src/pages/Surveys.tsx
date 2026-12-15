@@ -316,11 +316,19 @@ function AdminSurveys() {
   const { toast } = useFeedback();
   const [syncing, setSyncing] = useState(false);
 
+  const [tnbNotice, setTnbNotice] = useState("");
   const market = useQuery(async () => {
     const [surveysRes, clientsRes] = await Promise.all([
-      api.get<{ data: any[] }>("/zamplia"),
+      api.get<{ data: any[]; tnb?: { ok: boolean; http: number; expired: number; lastEnd?: string } }>("/zamplia"),
       api.get<{ data: Client[] }>("/clients").catch(() => ({ data: [] })),
     ]);
+    const feed = surveysRes.tnb;
+    setTnbNotice(feed?.ok ? (feed.expired && feed.lastEnd
+      ? (feed.expired === 1 ? "TNB sent one survey. It closed on " : feed.expired + " surveys have closed. The last one ended on ")
+        + formatDate(feed.lastEnd + "T12:00:00", false) + "."
+      : "") : [401, 403].includes(feed?.http || 0)
+      ? "TNB denied access. Check the supplier key and server permissions."
+      : "Couldn’t load the TNB feed. Try syncing again.");
     const rawSurveys = surveysRes.data || [];
     const clientList: Client[] = clientsRes.data || [];
 
@@ -408,6 +416,7 @@ function AdminSurveys() {
         {tab === "market" ? (
           <Marketplace
             q={market}
+            tnbNotice={tnbNotice}
             registeredClients={clientsDir.data || []}
             onCloned={() => {
               mine.reload();
@@ -512,11 +521,13 @@ function ActionDropdown({
 
 /* ───────────── Marketplace ───────────── */
 function Marketplace({
+  tnbNotice,
   q,
   registeredClients = [],
   onCloned,
 }: {
   q: ReturnType<typeof useQuery<NSurvey[]>>;
+  tnbNotice: string;
   registeredClients?: Client[];
   onCloned?: () => void;
 }) {
@@ -726,7 +737,9 @@ function Marketplace({
             <EmptyState
               title={`No live surveys from ${client}`}
               message={
-                selectedClientRecord?.feed_api_url?.includes("clientpartner.com")
+                selectedClientRecord?.client_code === "TNB_GLOBAL"
+                  ? tnbNotice || "TNB has no surveys available right now."
+                  : selectedClientRecord?.feed_api_url?.includes("clientpartner.com")
                   ? "This client currently has a placeholder Feed API URL. Update its real Feed API URL and API key in Clients, or create a study in My studies."
                   : !selectedClientRecord?.feed_api_url
                     ? "No Feed API URL is configured for this client yet. Add its Feed API endpoint and key in Clients, or create a manual study."
@@ -913,9 +926,9 @@ function SurveyDrawer({ survey, onClose, onAssign }: { survey: NSurvey | null; o
       if (!id) return null;
       const [det, quotas] = await Promise.all([
         api.get<any>(`/zamplia/details/${id}`).catch(() => null),
-        api.get<any>(`/zamplia/quotas/${id}`).catch(() => null),
+        id.startsWith("TNB-") ? null : api.get<any>(`/zamplia/quotas/${id}`).catch(() => null),
       ]);
-      return { survey: det?.data?.survey, quals: det?.data?.qualifications || [], quotas: quotas?.data || [] };
+      return { survey: det?.data?.survey, quals: det?.data?.qualifications || [], quotas: quotas?.data || det?.data?.quotas || [] };
     },
     [id],
   );
