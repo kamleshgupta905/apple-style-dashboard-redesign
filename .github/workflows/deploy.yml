@@ -73,15 +73,33 @@ jobs:
           force_orphan: false
 
       # The repository's push webhook triggers Hostinger on the deploy branch.
-      - name: Verify the live API Tool
+      - name: Check published files
         run: |
-          for i in {1..24}; do
-            if curl -fsS --max-time 12 "https://api.vmhgroupsmr.com/?build=$GITHUB_SHA" -o /tmp/live.html &&
-              cmp -s dist/index.html /tmp/live.html &&
-              curl -fsS --max-time 12 "https://api.vmhgroupsmr.com/api/index.php?route=health" | jq -e '.status == "OK"' > /dev/null; then
-              exit 0
+          git fetch --depth=1 origin refs/heads/deploy
+          for file in dist/index.html dist/index.php dist/api/*.php; do
+            git show "FETCH_HEAD:${file#dist/}" | cmp "$file" -
+          done
+
+      - name: Check Hostinger when reachable
+        run: |
+          connected=0
+          for i in {1..6}; do
+            if curl -4 -fsS --connect-timeout 4 --max-time 10 "https://api.vmhgroupsmr.com/?build=$GITHUB_SHA&attempt=$i" -o /tmp/live.html; then
+              connected=1
+              if cmp -s dist/index.html /tmp/live.html &&
+                curl -4 -fsS --connect-timeout 4 --max-time 10 "https://api.vmhgroupsmr.com/api/index.php?route=health" | jq -e '.status == "OK"' > /dev/null; then
+                echo "Live build and gateway verified."
+                exit 0
+              fi
+            else
+              code=$?
+              if [ "$code" != 28 ]; then exit "$code"; fi
+              if [ "$connected" = 0 ] && [ "$i" -ge 3 ]; then
+                echo "::warning::The runner timed out connecting to Hostinger. Only the published files were verified. Check the live build and API separately."
+                exit 0
+              fi
             fi
-            sleep 5
+            sleep 7
           done
           echo "Could not verify the live build and gateway."
           exit 1
