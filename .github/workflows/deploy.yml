@@ -72,13 +72,7 @@ jobs:
           keep_files: false
           force_orphan: false
 
-      - name: Deploy to Hostinger
-        env:
-          DEPLOY_HOOK: ${{ secrets.HOSTINGER_API_TOOL_WEBHOOK }}
-        run: |
-          hook=$(printf '%s' "$DEPLOY_HOOK" | tr -d '\r\n')
-          curl --fail --silent --show-error --max-time 60 -X POST "$hook" -o /dev/null
-
+      # The repository's push webhook triggers Hostinger on the deploy branch.
       - name: Verify the live API Tool
         run: |
           for i in {1..24}; do

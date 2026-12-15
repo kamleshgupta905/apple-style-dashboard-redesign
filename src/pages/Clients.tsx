@@ -42,7 +42,7 @@ export function normalizeClientApiType(rawType?: string, name?: string, code?: s
   return "custom";
 }
 
-type TnbStatus = { ok: boolean; count: number; received: number; http: number };
+type TnbStatus = { ok: boolean; count: number; received: number; expired: number; lastEnd?: string; http: number };
 function tnbLabel(status?: TnbStatus | null) {
   if (!status) return "Feed unavailable";
   if (status.ok) return status.received + " received · " + status.count + " live";
@@ -56,7 +56,7 @@ function getClientFeedStatus(c: Client, tnb?: TnbStatus | null, loading?: boolea
     if (loading) return { label: "Checking feed…", tone: "gray" };
     return { label: tnbLabel(tnb), tone: tnb?.ok ? "green" : "orange" };
   }
-  if (apiType === "zamplia") return { label: "Live Feed Connected", tone: "green" };
+  if (apiType === "zamplia") return { label: "Feed configured", tone: "gray" };
   const feed = (c.feed_api_url || "").trim();
   const token = (c.api_token || "").trim();
   if (!feed) return { label: "Manual Studies Only", tone: "gray" };
@@ -66,7 +66,7 @@ function getClientFeedStatus(c: Client, tnb?: TnbStatus | null, loading?: boolea
   if ((apiType === "surveysherpa" || apiType === "tnb" || apiType === "jaspercolin") && !token) {
     return { label: "Needs API Key", tone: "orange" };
   }
-  return { label: "Live Feed Connected", tone: "green" };
+  return { label: "Feed configured", tone: "gray" };
 }
 
 function formatApiTypeLabel(c: Client): string {
@@ -115,9 +115,9 @@ export function Clients() {
 
   const q = useQuery(async () => (await api.get<{ data: Client[] }>("/clients")).data || [], []);
   const tnb = useQuery(async () => {
-    if (!q.data?.some(c => c.client_code === "TNB_GLOBAL")) return null;
+    if (!q.data?.some(c => c.client_code === "TNB_GLOBAL" && ["Y", "Active"].includes(c.status || ""))) return null;
     return (await api.get<{ data: TnbStatus | null }>("/zamplia/tnb-status")).data;
-  }, [q.data]);
+  }, [q.data], { poll: 120000 });
   const [search, setSearch] = useState("");
   const [open, setOpen] = useState<Client | null>(null);
   const [form, setForm] = useState<null | { id?: number; values: typeof blank }>(null);
@@ -294,6 +294,14 @@ export function Clients() {
                     })()}
                   </dd>
                 </div>
+                {c.client_code === "TNB_GLOBAL" && tnb.data?.ok && tnb.data.expired > 0 && tnb.data.lastEnd && (
+                  <div className="flex flex-wrap justify-between gap-1">
+                    <dt className="text-ink-3">Last survey closed</dt>
+                    <dd className="font-medium">{new Date(tnb.data.lastEnd + "T12:00:00").toLocaleDateString("en-GB", {
+                      day: "numeric", month: "short", year: "numeric",
+                    })}</dd>
+                  </div>
+                )}
                 <div className="flex justify-between gap-3">
                   <dt className="text-ink-3">Contact</dt>
                   <dd className="max-w-[60%] truncate font-medium text-ink">{c.email || "—"}</dd>

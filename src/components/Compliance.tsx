@@ -201,10 +201,10 @@ export function RecordFields({ form }: { form: ReturnType<typeof useRecords> }) 
                 </div>
                 {row.mime && <Button type="button" variant="secondary" size="sm" icon={<Download size={14} />} onClick={() => download(key)}>Download document</Button>}
                 <label className="block">{row.mime ? "Replace document" : "Add document"} · PDF, JPG or PNG up to 2 MB
-                  <input key={row.file?.name || "empty"} type="file" accept="application/pdf,image/jpeg,image/png" className="mt-2 block w-full min-w-0 text-[0px] file:text-xs file:mr-2 file:cursor-pointer file:rounded-lg file:bg-surface file:px-3 file:py-2"
+                  <input key={row.file?.name || "empty"} type="file" accept="application/pdf,image/jpeg,image/png" className="mt-2 block w-full min-w-0 text-xs text-transparent file:text-ink file:mr-2 file:cursor-pointer file:rounded-lg file:bg-surface file:px-3 file:py-2"
                     onChange={e => change(key, { file: e.target.files?.[0], status: row.status || "pending" })} />
                 </label>
-                {row.file && <button type="button" className="break-all text-accent" onClick={() => change(key, { file: undefined })}>Remove {row.file.name}</button>}
+                {row.file && <button type="button" className="cursor-pointer break-all text-accent" onClick={() => change(key, { file: undefined })}>Remove {row.file.name}</button>}
               </div>}
             </div>;
           })}
