@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { CheckCircle2, AlertTriangle, RefreshCw, ShieldCheck, ArrowRight, Laptop, Smartphone, Tablet } from "lucide-react";
 import { supabase } from "../lib/supabase";
 import {
@@ -19,6 +19,32 @@ const DEVICE_OPTIONS = [
 ];
 
 export function Prescreener() {
+  // A waterfall can change just the query in the hash while this route stays mounted.
+  const [entry, setEntry] = useState(0);
+  useEffect(() => {
+    const reset = () => setEntry(n => n + 1);
+    const restore = (event: PageTransitionEvent) => { if (event.persisted) reset(); };
+    window.addEventListener("hashchange", reset);
+    window.addEventListener("pageshow", restore);
+    return () => {
+      window.removeEventListener("hashchange", reset);
+      window.removeEventListener("pageshow", restore);
+    };
+  }, []);
+  return <SurveySession key={entry} />;
+}
+
+function SurveySession() {
+  const [agreed, setAgreed] = useState(false);
+  const active = useRef(true);
+  const redirectTimer = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+      window.clearTimeout(redirectTimer.current);
+    };
+  }, []);
   // Step 0: Age (manual input), Step 1: Gender (dropdown), Step 2: Device (selection)
   const [step, setStep] = useState<number>(0);
   const [ageInput, setAgeInput] = useState<string>("");
@@ -26,8 +52,6 @@ export function Prescreener() {
   const [genderInput, setGenderInput] = useState<string>("");
   const [genderError, setGenderError] = useState<string>("");
   const [selectedDevice, setSelectedDevice] = useState<string>("");
-  const [answers, setAnswers] = useState<Record<string, string>>({});
-  const [status, setStatus] = useState<"checking" | "screening" | "connecting" | "disqualified" | "blocked">("checking");
   const [blockReason, setBlockReason] = useState<string>("");
   const [redirectCountdown, setRedirectCountdown] = useState<number>(1);
   const [finalUrl, setFinalUrl] = useState<string>("");
@@ -62,6 +86,11 @@ export function Prescreener() {
         : `RESP_${Math.random().toString(36).substring(2, 10).toUpperCase()}`,
     [rawUid]
   );
+  const exitKey = "smr:age-exit:" + JSON.stringify([pid, uid]);
+  const [status, setStatus] = useState<"terms" | "checking" | "screening" | "connecting" | "disqualified" | "blocked" | "underage">(() => {
+    try { if (sessionStorage.getItem(exitKey)) return "underage"; } catch {}
+    return "terms";
+  });
   const targetParam = params.get("target") || "";
   const isTest =
     uid.toUpperCase().startsWith("TEST_") ||
@@ -71,7 +100,7 @@ export function Prescreener() {
   // Browser Tab Title - Always VMH GROUP Branding
   useEffect(() => {
     const prevTitle = document.title;
-    document.title = "VMH GROUP • Research Study Screener";
+    document.title = "VMH GROUP • Survey";
     return () => {
       document.title = prevTitle;
     };
@@ -79,7 +108,7 @@ export function Prescreener() {
 
   // Entrance Click tracking, Auto-pause check, and Live Security Gate evaluation
   useEffect(() => {
-    if (!pid) return;
+    if (!pid || status !== "checking") return;
 
     markStudyAttempted(uid, pid);
 
@@ -99,11 +128,13 @@ export function Prescreener() {
       } catch (e) {
         console.warn("Partner key lookup fallback:", e);
       }
+      if (!active.current) return;
       setVid(canonicalVid);
 
       // 1. Live Security & Fraud Policy Gate (Duplicate, Bot, Browser Integrity, Allowed Hardware)
       try {
         const sec = await evaluateLiveEntranceSecurity({ pid, vid: canonicalVid, uid, isTest });
+        if (!active.current) return;
         setActivePolicy(sec.policy);
         setClientSecurityOn(sec.clientSecurityEnabled);
 
@@ -115,6 +146,7 @@ export function Prescreener() {
 
         // 2. Track click entrance and automatically evaluate auto-pause condition
         const result = await recordStudyClickAndCheckAutoPause(pid, canonicalVid, uid);
+        if (!active.current) return;
         if (result.liveUrl && !targetParam) {
           setDbLiveUrl(result.liveUrl);
         }
@@ -123,7 +155,7 @@ export function Prescreener() {
         if (result.autoPaused || !result.isLive || (!result.liveUrl && !targetParam && !/^\d{8,12}$/.test(pid.trim()))) {
           console.warn(`[Prescreener Waterfall] Study #${pid} is paused or lacks destination. Rerouting respondent to next available study.`);
           const next = await findNextAvailableStudy(pid, canonicalVid, uid);
-          if (next) {
+          if (next && active.current) {
             const nextTarget = next.live_url ? `&target=${encodeURIComponent(next.live_url)}` : "";
             window.location.hash = `#/prescreener?vid=${encodeURIComponent(canonicalVid)}&pid=${encodeURIComponent(next.project_id)}&uid=${encodeURIComponent(uid)}${nextTarget}&rerouted=1`;
             return;
@@ -139,16 +171,46 @@ export function Prescreener() {
         console.warn("Entrance check error:", e);
       }
 
+      setStep(1);
       setStatus("screening");
     };
 
-    const timer = setTimeout(initSession, 300);
+    const timer = setTimeout(initSession, 0);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [uid, pid, rawVidOrKey, targetParam, isTest]);
+  }, [uid, pid, rawVidOrKey, targetParam, isTest, status]);
 
   const TOTAL_STEPS = 3;
   const percent = Math.round(((step + 1) / TOTAL_STEPS) * 100);
+
+  async function recordAgeExit() {
+    // PHP links have a pending gateway lead. Direct links start here.
+    const receipt = params.get("entry");
+    if (receipt) {
+      void fetch("/api/index.php?route=survey/age-exit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ receipt }),
+        keepalive: true,
+      }).catch(() => console.warn("Could not close the gateway entry."));
+    }
+    try {
+      let vendor = rawVidOrKey;
+      if (isAccessKey32(vendor)) {
+        const partner = await resolveVendorByAccessKey(vendor, { strictKeyOnly: true });
+        if (!partner) return;
+        vendor = partner.vendor_code;
+      }
+      // This is an eligibility outcome, not a fraud flag or a vendor callback.
+      const { error } = await supabase.from("smr_leads").insert({
+        project_id: pid, project_name: pid, vendor_code: vendor, vendor_name: vendor, uid,
+        status: "Security", reason: "Minimum age requirement", created_at: new Date().toISOString(),
+      });
+      if (error) console.warn("Could not record the screening outcome.");
+    } catch {
+      console.warn("Could not record the screening outcome.");
+    }
+  }
 
   // Step 0: Age handler (manual numeric entry)
   const handleAgeSubmit = (e?: React.FormEvent) => {
@@ -158,14 +220,22 @@ export function Prescreener() {
       setAgeError("Please enter your age to continue");
       return;
     }
-    const numAge = parseInt(trimmed, 10);
-    if (isNaN(numAge) || numAge < 14 || numAge > 99) {
-      setAgeError("Please enter a valid age between 14 and 99");
+    if (!agreed || step !== 0 || status !== "screening") return;
+    if (!/^[0-9]{1,2}$/.test(trimmed)) {
+      setAgeError("Enter your age in whole years, up to 99.");
       return;
     }
     setAgeError("");
-    setAnswers((prev) => ({ ...prev, age: String(numAge) }));
-    setStep(1);
+    setAgeInput("");
+    if (Number(trimmed) < 18) {
+      setStatus("underage");
+      if (!isTest) {
+        try { sessionStorage.setItem(exitKey, "40"); } catch {}
+        void recordAgeExit();
+      }
+      return;
+    }
+    setStatus("checking");
   };
 
   // Step 1: Gender handler (dropdown select)
@@ -176,14 +246,12 @@ export function Prescreener() {
       return;
     }
     setGenderError("");
-    setAnswers((prev) => ({ ...prev, gender: genderInput }));
     setStep(2);
   };
 
   // Step 2: Device handler (device selection + policy enforcement)
   const handleDeviceSelect = async (devId: string) => {
     setSelectedDevice(devId);
-    setAnswers((prev) => ({ ...prev, device: devId }));
 
     if (clientSecurityOn && !isTest) {
       const restricted =
@@ -215,12 +283,13 @@ export function Prescreener() {
       }
     }
 
-    setTimeout(() => {
+    redirectTimer.current = window.setTimeout(() => {
       void completeScreener(devId);
     }, 220);
   };
 
   const completeScreener = async (_device?: string, overrideLiveUrl?: string, overrideVid?: string) => {
+    if (!active.current || !agreed || (status !== "checking" && step !== 2)) return;
     setStatus("connecting");
     const activeVid = overrideVid || vid || rawVidOrKey || "VND-AFC01";
 
@@ -259,21 +328,13 @@ export function Prescreener() {
       resolved = `#/callback?status=30&pid=${encodeURIComponent(pid)}&uid=${encodeURIComponent(uid)}&vid=${encodeURIComponent(activeVid)}&reason=study_closed_or_quota_reached`;
     }
 
+    if (!active.current) return;
     setFinalUrl(resolved);
 
-    let seconds = 1;
-    setRedirectCountdown(1);
-    const interval = setInterval(() => {
-      seconds -= 1;
-      setRedirectCountdown(seconds);
-      if (seconds <= 0) {
-        clearInterval(interval);
-        if (resolved.startsWith("#")) {
-          window.location.hash = resolved;
-        } else {
-          window.location.href = resolved;
-        }
-      }
+    redirectTimer.current = window.setTimeout(() => {
+      setRedirectCountdown(0);
+      if (resolved.startsWith("#")) window.location.hash = resolved;
+      else window.location.href = resolved;
     }, 800);
   };
 
@@ -298,22 +359,59 @@ export function Prescreener() {
                 VMH GROUP
               </div>
               <div className="text-[11px] text-slate-500 font-medium">
-                Research Pre-Screener Gate
+                Survey participation
               </div>
             </div>
           </div>
-          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200/70">
+          {status !== "underage" && <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200/70">
             <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-            Verified Session
-          </span>
+            18+
+          </span>}
         </div>
         
+        {status === "terms" && (
+          <form onSubmit={e => {
+            e.preventDefault();
+            if (agreed) setStatus("screening");
+          }}>
+            <h1 className="text-xl font-bold tracking-tight text-slate-900">Before you begin</h1>
+            <p className="mt-2 text-sm leading-6 text-slate-600">
+              You must be at least 18 to take this survey. Taking part is voluntary, and you can stop at any time.
+            </p>
+            <p className="mt-3 text-sm leading-6 text-slate-600">
+              Read our <a href="https://vmhgroupsmr.com/terms-and-conditions/" target="_blank" rel="noopener noreferrer"
+                className="font-semibold text-indigo-700 underline underline-offset-2">Terms &amp; Conditions</a> and{" "}
+              <a href="https://vmhgroupsmr.com/privacy-policy/" target="_blank" rel="noopener noreferrer"
+                className="font-semibold text-indigo-700 underline underline-offset-2">Privacy Policy</a>.
+            </p>
+            <label className="mt-6 flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm font-medium leading-5 text-slate-900">
+              <input type="checkbox" required autoComplete="off" checked={agreed}
+                onChange={e => setAgreed(e.target.checked)}
+                className="h-5 w-5 shrink-0 cursor-pointer accent-indigo-600" />
+              I agree to the Terms &amp; Conditions.
+            </label>
+            <button type="submit" disabled={!agreed}
+              className="mt-5 flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-indigo-600 px-5 py-3 text-sm font-semibold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-500">
+              Continue <ArrowRight className="h-4 w-4" />
+            </button>
+          </form>
+        )}
+
+        {status === "underage" && (
+          <div role="alert" className="flex flex-col items-center py-6 text-center">
+            <AlertTriangle className="mb-4 h-8 w-8 text-rose-600" aria-hidden="true" />
+            <h1 className="text-xl font-bold tracking-tight text-slate-900">Security Terminate</h1>
+            <p className="mt-2 text-sm leading-6 text-slate-600">
+              You must be 18 or older to take this survey. You can close this tab.
+            </p>
+          </div>
+        )}
+
         {/* State 1: Verification Check */}
         {status === "checking" && (
           <div className="py-14 text-center flex flex-col items-center">
             <div className="w-9 h-9 rounded-full border-2 border-emerald-500/20 border-t-emerald-600 animate-spin mb-4" />
-            <h3 className="text-base font-semibold text-slate-900 mb-1">Verifying session security...</h3>
-            <p className="text-xs text-slate-500">Checking study parameters and device security</p>
+            <h3 className="text-base font-semibold text-slate-900 mb-1">Checking your survey…</h3>
           </div>
         )}
 
@@ -337,29 +435,31 @@ export function Prescreener() {
             {step === 0 && (
               <div>
                 <h2 className="text-[18px] font-bold text-slate-900 text-center leading-snug mb-1.5 max-w-md mx-auto">
-                  What is your age?
+                  How old are you?
                 </h2>
                 <p className="text-xs text-slate-500 text-center mb-6">
-                  Please enter your age in years
+                  Enter your age in years.
                 </p>
 
                 <form onSubmit={handleAgeSubmit} className="flex flex-col items-center">
                   <div className="w-full max-w-xs">
                     <input
-                      type="number"
-                      min="14"
-                      max="99"
+                      type="text"
+                      inputMode="numeric"
+                      autoComplete="off"
+                      aria-label="Age in years"
+                      aria-invalid={!!ageError}
                       autoFocus
                       value={ageInput}
                       onChange={(e) => {
                         setAgeInput(e.target.value);
                         setAgeError("");
                       }}
-                      placeholder="Enter age (e.g. 28)"
+                      placeholder="Age in years"
                       className="w-full text-center text-2xl font-bold tracking-tight tabular-nums py-3 px-4 rounded-xl border border-slate-200 bg-white text-slate-900 focus:border-indigo-600 focus:ring-3 focus:ring-indigo-500/15 outline-none transition-all placeholder:text-slate-300 placeholder:font-normal placeholder:text-base"
                     />
                     {ageError && (
-                      <p className="text-xs text-rose-600 font-medium text-center mt-2">
+                      <p role="alert" className="text-xs text-rose-600 font-medium text-center mt-2">
                         {ageError}
                       </p>
                     )}
@@ -383,9 +483,6 @@ export function Prescreener() {
                 <h2 className="text-[18px] font-bold text-slate-900 text-center leading-snug mb-1.5 max-w-md mx-auto">
                   What is your gender?
                 </h2>
-                <p className="text-xs text-slate-500 text-center mb-6">
-                  Please select your gender from the dropdown
-                </p>
 
                 <form onSubmit={handleGenderSubmit} className="flex flex-col items-center">
                   <div className="w-full max-w-xs">

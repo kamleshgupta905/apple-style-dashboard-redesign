@@ -1066,6 +1066,52 @@ if (!$isPublic) {
 // -------------------------------------------------------------
 // 0. Universal Auth & Permissions Verification (MySQL `users` & `menu_permissions`)
 // -------------------------------------------------------------
+// End an ineligible session in place. Never trigger a return link or a waterfall.
+if ($normalizedRoute === 'survey/age-exit') {
+    $receipt = $body['receipt'] ?? '';
+    if ($method !== 'POST' || !is_string($receipt) || !preg_match('/^[a-f0-9]{32}$/D', $receipt)) {
+        http_response_code(400);
+        echo json_encode(['success' => false]);
+        exit;
+    }
+    $digest = hash('sha256', $receipt);
+    $pending = null;
+    $file = @fopen($DATA_DIR . '/leads.json', 'r+');
+    if ($file && flock($file, LOCK_EX)) {
+        $leads = json_decode(stream_get_contents($file), true);
+        if (is_array($leads)) {
+            foreach ($leads as $i => $lead) {
+                if (($lead['status'] ?? '') !== 'Pending' || ($lead['entry_hash'] ?? '') !== $digest) continue;
+                $pending = $lead;
+                $leads[$i]['status'] = 'Security Terminate';
+                $leads[$i]['end_time'] = date('Y-m-d H:i:s');
+                $leads[$i]['time_spent'] = max(0, time() - $lead['timestamp']);
+                $json = json_encode($leads, JSON_PRETTY_PRINT);
+                if ($json !== false) {
+                    rewind($file);
+                    if (fwrite($file, $json) === strlen($json)) ftruncate($file, strlen($json));
+                }
+                break;
+            }
+        }
+        flock($file, LOCK_UN);
+    }
+    if ($file) fclose($file);
+    if ($pending && ($db = getDbConnection())) {
+        try {
+            $stmt = $db->prepare("UPDATE leads SET status=?, end_time=NOW(), time_spent=?
+                WHERE lead_id=? AND project_id=? AND vendor_id=? AND status='Pending'
+                ORDER BY id DESC LIMIT 1");
+            $stmt->execute(['Security Terminate', max(0, time() - $pending['timestamp']),
+                $pending['lead_id'], $pending['project_id'], $pending['vendor_id']]);
+        } catch (Throwable $e) {
+            error_log('Could not record the age check outcome.');
+        }
+    }
+    http_response_code(204);
+    exit;
+}
+
 if ($normalizedRoute === 'compliance') {
     require_once __DIR__ . '/compliance.php';
     handleCompliance($method);
@@ -2178,8 +2224,10 @@ if (
         }
     }
 
-    // 3. Record Inbound Respondent Lead in Native JSON Store & DB
+    // Scope early exits to this entry, even if another study uses the same UID.
+    $entryReceipt = bin2hex(random_bytes(16));
     recordLead([
+        'entry_hash' => hash('sha256', $entryReceipt),
         'lead_id' => $uid,
         'project_id' => $surveyId,
         'vendor_id' => $vendorId,
@@ -2303,14 +2351,15 @@ if (
         } catch (Throwable $e) {}
     }
 
-    $hasPassedScreener = !empty($_GET['screened']) && $_GET['screened'] === '1';
     $isExplicitBridge = !empty($_GET['bridge']);
     $isTestSession = !empty($_GET['test']) || str_starts_with(strtoupper((string)$uid), 'TEST');
 
     // 4. Pre-Screener Gate Check: Pre-qualify respondent before survey starts
-    // Inbound traffic ALWAYS goes to Pre-Screener unless respondent has already passed screening or explicit bridge was requested
-    if (!$hasPassedScreener && !$isExplicitBridge) {
+    // The test bridge only simulates outcomes. A URL flag cannot accept the survey terms.
+    if (!$isExplicitBridge) {
         $screenerUrl = "{$appUrl}/#/prescreener?vid=" . urlencode($vendorId) . "&pid=" . urlencode($surveyId) . "&uid=" . urlencode($uid) . ($isTestSession ? "&test=1" : "") . (!empty($targetUrl) ? "&target=" . urlencode($targetUrl) : "");
+        $screenerUrl .= "&entry=" . $entryReceipt;
+        header('Cache-Control: no-store');
         header("Location: {$screenerUrl}", true, 302);
         exit;
     }
