@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { CheckCircle2, AlertTriangle, RefreshCw, ShieldCheck, ArrowRight, Laptop, Smartphone, Tablet } from "lucide-react";
+import { CheckCircle2, AlertTriangle, RefreshCw, ArrowRight, Laptop, Smartphone, Tablet } from "lucide-react";
 import { supabase } from "../lib/supabase";
 import {
   recordStudyClickAndCheckAutoPause,
@@ -363,10 +363,6 @@ function SurveySession() {
               </div>
             </div>
           </div>
-          {status !== "underage" && <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200/70">
-            <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-            18+
-          </span>}
         </div>
         
         {status === "terms" && (
@@ -374,11 +370,7 @@ function SurveySession() {
             e.preventDefault();
             if (agreed) setStatus("screening");
           }}>
-            <h1 className="text-xl font-bold tracking-tight text-slate-900">Before you begin</h1>
-            <p className="mt-2 text-sm leading-6 text-slate-600">
-              You must be at least 18 to take this survey. Taking part is voluntary, and you can stop at any time.
-            </p>
-            <p className="mt-3 text-sm leading-6 text-slate-600">
+            <p className="text-sm leading-6 text-slate-600">
               Read our <a href="https://vmhgroupsmr.com/terms-and-conditions/" target="_blank" rel="noopener noreferrer"
                 className="font-semibold text-indigo-700 underline underline-offset-2">Terms &amp; Conditions</a> and{" "}
               <a href="https://vmhgroupsmr.com/privacy-policy/" target="_blank" rel="noopener noreferrer"
