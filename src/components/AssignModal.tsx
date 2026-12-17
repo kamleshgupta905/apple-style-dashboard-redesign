@@ -1,3 +1,4 @@
+import { publicStudyId, studyTitle } from "../lib/study";
 import { useEffect, useMemo, useState } from "react";
 import { Check, CheckCircle2, Copy, Link2, Plus, Search, Trash2, X } from "lucide-react";
 import { api } from "../lib/api";
@@ -135,7 +136,9 @@ export function AssignModal({
           const vendorCpi = Number(((s.cpi * share) / 100).toFixed(2));
 
           tasks.push(async () => {
+            const ref = s.publicId || await publicStudyId(s.id);
             const res = await api.post<any>("/vendor/allot", {
+              vmh_id: ref,
               project_id: s.id,
               vendor_id: vCode,
               vendor_name: vName,
@@ -143,10 +146,10 @@ export function AssignModal({
               quota_limit: numQuota,
               status: "Active",
             });
-            const link = res?.entry_link || res?.data?.entry_link || entryLink(vCode, s.id);
+            const link = res?.entry_link || res?.data?.entry_link || entryLink(vCode, ref);
             return {
-              surveyId: s.id,
-              surveyName: s.name,
+              surveyId: ref,
+              surveyName: studyTitle,
               vendorCode: vCode,
               vendorName: vName,
               link,

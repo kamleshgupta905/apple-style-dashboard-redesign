@@ -397,10 +397,7 @@ export function Dashboard({ userName }: { userName: string }) {
                 ) : (
                   <ul className="space-y-3 max-h-[460px] overflow-y-auto pr-1">
                     {myAllots.map((a: any) => {
-                      const proj = (d?.u?.projects || []).find(
-                        (p: any) => String(p.project_id) === String(a.project_id) || String(p.id) === String(a.project_id)
-                      );
-                      const studyTitle = proj?.project_name || a.project_name || `Study #${a.project_id}`;
+                      const studyTitle = "VMH Research Study";
                       const link =
                         a.entry_link ||
                         `https://api.vmhgroupsmr.com/#/prescreener?pid=${encodeURIComponent(a.project_id)}&vid=${encodeURIComponent(activeVendorCode)}&uid=[YOUR_UID]`;

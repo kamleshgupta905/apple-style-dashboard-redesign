@@ -1,3 +1,4 @@
+import { publicStudyId } from "../lib/study";
 import { RecordFields, useRecords, useVendorFilter } from "../components/Compliance";
 import { useMemo, useState, useEffect } from "react";
 import {
@@ -673,7 +674,7 @@ function AssignStudyToVendorModal({
             });
             return (
               res?.entry_link ||
-              `${origin}/#/prescreener?pid=${encodeURIComponent(pId)}&vid=${encodeURIComponent(vendor.code)}&uid=[RESPONDENT_ID]`
+              `${origin}/#/prescreener?pid=${encodeURIComponent(await publicStudyId(pId))}&vid=${encodeURIComponent(vendor.code)}&uid=[RESPONDENT_ID]`
             );
           }),
         );

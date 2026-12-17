@@ -71,7 +71,7 @@ const ENDPOINTS: EndpointSpec[] = [
         universal_router_url: `${origin}/#/router?key=${k}&uid=[RESPONDENT_ID]`,
         surveys: [
           {
-            survey_id: "2141504327",
+            survey_id: "VMH-S4A732B990DD6B376D1",
             survey_name: "Consumer Insights Study",
             brand: "VMH GROUP",
             cpi: 1.25,
@@ -83,7 +83,7 @@ const ENDPOINTS: EndpointSpec[] = [
             remaining_quota: 242,
             country: "US",
             status: "Live",
-            entry_link: `${origin}/#/prescreener?pid=2141504327&key=${k}&uid=[RESPONDENT_ID]`,
+            entry_link: `${origin}/#/prescreener?pid=VMH-S4A732B990DD6B376D1&key=${k}&uid=[RESPONDENT_ID]`,
           },
         ],
       };
@@ -119,7 +119,7 @@ const ENDPOINTS: EndpointSpec[] = [
         success: true,
         brand: "VMH GROUP",
         survey: {
-          survey_id: "2141504327",
+          survey_id: "VMH-S4A732B990DD6B376D1",
           survey_name: "Consumer Insights Study",
           brand: "VMH GROUP",
           cpi: 1.25,
@@ -131,7 +131,7 @@ const ENDPOINTS: EndpointSpec[] = [
           remaining_quota: 242,
           country: "US",
           status: "Live",
-          entry_link: `${origin}/#/prescreener?pid=2141504327&key=${k}&uid=[RESPONDENT_ID]`,
+          entry_link: `${origin}/#/prescreener?pid=VMH-S4A732B990DD6B376D1&key=${k}&uid=[RESPONDENT_ID]`,
         },
       };
     },
@@ -239,7 +239,7 @@ export function ApiDocs({ initialSection = "supply" }: { initialSection?: GuideS
     "get-supplyproject": true,
   });
   const [snippetLang, setSnippetLang] = useState<LangTab>("curl");
-  const [studyIdInput, setStudyIdInput] = useState("2141504327");
+  const [studyIdInput, setStudyIdInput] = useState("VMH-S4A732B990DD6B376D1");
   const [execState, setExecState] = useState<
     Record<string, { status: number; ms: number; body: any; loading?: boolean }>
   >({});
@@ -345,7 +345,7 @@ export function ApiDocs({ initialSection = "supply" }: { initialSection?: GuideS
   const buildCodeSnippet = (ep: EndpointSpec, lang: LangTab): string => {
     const keyVal = activeKey || "YOUR_32_CHAR_ACCESS_KEY";
     const fullPath = ep.hasStudyParam
-      ? `/api/supply/projects/${encodeURIComponent(studyIdInput.trim() || "2141504327")}`
+      ? `/api/supply/projects/${encodeURIComponent(studyIdInput.trim() || "VMH-S4A732B990DD6B376D1")}`
       : ep.path;
     const url = `${origin}${fullPath}`;
 
@@ -378,7 +378,7 @@ export function ApiDocs({ initialSection = "supply" }: { initialSection?: GuideS
 
     const keyToSend = activeKey;
     const targetPath = ep.hasStudyParam
-      ? `/api/supply/projects/${encodeURIComponent(studyIdInput.trim() || "2141504327")}`
+      ? `/api/supply/projects/${encodeURIComponent(studyIdInput.trim() || "VMH-S4A732B990DD6B376D1")}`
       : ep.path;
 
     try {
@@ -455,7 +455,7 @@ export function ApiDocs({ initialSection = "supply" }: { initialSection?: GuideS
         api.get<{ data: any[] }>("/zamplia").catch(() => ({ data: [] })),
       ]);
 
-      const surveys = buildSanitizedSupplyStudies({
+      const surveys = await buildSanitizedSupplyStudies({
         vendorCode: vendor.vendor_code,
         accessKey: vendor.access_key,
         allots: allotsRes.data || [],

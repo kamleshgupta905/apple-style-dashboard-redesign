@@ -1,3 +1,4 @@
+import { assignedRef, publicStudyId, studyLink, vendorRows } from "./study";
 /**
  * Unified API & SQL Database layer for the VMH SMR Platform.
  * Powered by Supabase PostgreSQL (kamleshgupta905's Project in ap-south-1).
@@ -271,6 +272,11 @@ async function fetchMergedProjects(params?: Params): Promise<{ rows: any[]; supa
   return { rows: Array.from(mergedMap.values()), supaOk: !supaRes.error };
 }
 
+function vendorSession() {
+  const user = auth.user();
+  return user?.role_id === 3 || user?.role_id === 8 || /vendor/i.test(user?.role_name || "");
+}
+
 async function fetchMergedAllotments(): Promise<{ rows: any[]; supaOk: boolean }> {
   const [supaRes, vndRes, gwRes] = await Promise.all([
     supabase.from("smr_vendor_allotments").select("*").order("id", { ascending: false }),
@@ -312,7 +318,13 @@ async function fetchMergedAllotments(): Promise<{ rows: any[]; supaOk: boolean }
     mergedMap.set(key, a);
   });
 
-  return { rows: Array.from(mergedMap.values()), supaOk: !supaRes.error };
+  const rows = Array.from(mergedMap.values());
+  if (vendorSession()) {
+    const safe = await vendorRows(rows);
+    const unique = new Map(safe.map(r => [JSON.stringify([r.vendor_id, r.project_id]), r]));
+    return { rows: [...unique.values()], supaOk: !supaRes.error };
+  }
+  return { rows, supaOk: !supaRes.error };
 }
 
 function normalizeLeadRow(l: any) {
@@ -364,7 +376,7 @@ async function fetchMergedLeads(limit = 500): Promise<{ rows: any[]; supaOk: boo
     .sort((a, b) => Date.parse(b.created_at || "") - Date.parse(a.created_at || ""))
     .slice(0, limit);
 
-  return { rows, supaOk: !supaRes.error };
+  return { rows: vendorSession() ? await vendorRows(rows) : rows, supaOk: !supaRes.error };
 }
 
 export const api = {
@@ -411,12 +423,14 @@ export const api = {
           return { data: rows } as unknown as T;
         }
       } catch (e) {
+        if (vendorSession()) throw e;
         console.warn("Vendor allotments read error:", e);
       }
     }
 
     // 2. Try Live Gateway (proxied via /gw-api in dev) for external marketplace feed endpoints
     if (path.startsWith("/zamplia")) {
+      if (vendorSession()) return { data: [] } as unknown as T;
       try {
         const live = await request<T>("GET", path, { params });
         const hasArrayData = Array.isArray((live as any)?.data);
@@ -741,6 +755,13 @@ export const api = {
       }
 
       if (path === "/reports/unified") {
+        if (vendorSession()) {
+          const [leads, vendors] = await Promise.all([fetchMergedLeads(5000), supabase.from("smr_vendors").select("vendor_code, vendor_name")]);
+          const from = params?.fromDate ? Date.parse(String(params.fromDate)) : -Infinity;
+          const to = params?.toDate ? Date.parse(String(params.toDate)) + 86400000 : Infinity;
+          return { data: { clients: [], projects: [], vendors: vendors.data || [],
+            leads: leads.rows.filter(l => !l.created_at || (Date.parse(l.created_at) >= from && Date.parse(l.created_at) < to)) } } as unknown as T;
+        }
         const [prjRes, vndRes, cliRes, leadsRes, allotRes, mktRes] = await Promise.all([
           fetchMergedProjects(),
           supabase.from("smr_vendors").select("*").order("id"),
@@ -756,6 +777,14 @@ export const api = {
         const allotsRaw = allotRes.rows || [];
         const mktRows = Array.isArray(mktRes?.data) ? mktRes!.data : [];
 
+        const reportIds = new Map<string, string>();
+        for (const row of mktRows) {
+          if (row.vmh_id && row.survey_id) reportIds.set(row.vmh_id, String(row.survey_id));
+        }
+        for (const allot of allotsRaw) {
+          const id = assignedRef(allot);
+          if (id) reportIds.set(id, String(allot.project_id));
+        }
         const fromMs = params?.fromDate ? new Date(`${params.fromDate}T00:00:00`).getTime() : null;
         const toMs = params?.toDate ? new Date(`${params.toDate}T23:59:59.999`).getTime() : null;
         const leads = (leadsRes.rows || [])
@@ -769,6 +798,7 @@ export const api = {
           })
           .map((l: any) => ({
             ...l,
+            project_id: reportIds.get(l.project_id) || l.project_id,
             vendor_code: l.vendor_code || l.vendor || l.vendor_id || "Direct",
             vendor_name: l.vendor_name || l.vendor_code || l.vendor || "Direct",
             ip_address: l.ip_address || l.ip || "—",
@@ -785,16 +815,11 @@ export const api = {
         mktRows.forEach((m: any) => {
           const sid = String(m.survey_id ?? m.SurveyId ?? m.surveyId ?? m.project_id ?? m.id ?? "").trim();
           if (sid) mktMap.set(sid.toLowerCase(), m);
+          if (m.vmh_id) mktMap.set(String(m.vmh_id).toLowerCase(), m);
           const mc = String(m.client_name ?? m.client ?? "").toLowerCase().trim();
           if (mc) mktCountByClient.set(mc, (mktCountByClient.get(mc) || 0) + 1);
         });
 
-        const zampliaClient =
-          clientsRaw.find(
-            (c: any) =>
-              String(c.api_type || "").toLowerCase() === "zamplia" ||
-              String(c.client_name || "").toLowerCase().includes("zamplia"),
-          ) || null;
         const clientById = new Map<number, any>();
         const clientByCode = new Map<string, any>();
         const clientByName = new Map<string, any>();
@@ -826,9 +851,6 @@ export const api = {
           }
           if (rawCname) {
             return { client_id: rawCid != null ? Number(rawCid) : undefined, client_name: rawCname };
-          }
-          if (/^\d{8,12}$/.test(pid) && zampliaClient) {
-            return { client_id: zampliaClient.id, client_name: zampliaClient.client_name };
           }
           return { client_name: "Direct / In-house" };
         };
@@ -1063,6 +1085,7 @@ export const api = {
         } as unknown as T;
       }
     } catch (sqlErr) {
+      if (vendorSession() && ["/leads", "/traffic/leads", "/reports/unified", "/dashboard/analytics"].includes(path)) throw sqlErr;
       console.warn("Supabase SQL fetch fallback:", sqlErr);
     }
 
@@ -1312,7 +1335,8 @@ export const api = {
         const a = body;
         const pId = String(a.project_id || a.projectId);
         const vId = String(a.vendor_id || a.vendorId);
-        const link = `https://api.vmhgroupsmr.com/vendor/auth/${encodeURIComponent(vId)}/project/${encodeURIComponent(pId)}?uid=[RESPONDENT_ID]`;
+        const ref = a.vmh_id || await publicStudyId(pId);
+        const link = studyLink("https://api.vmhgroupsmr.com", vId, ref);
         const payload: any = {
           project_id: pId,
           vendor_id: vId,
@@ -1325,7 +1349,7 @@ export const api = {
         };
 
         // Also sync to Hostinger Live Gateway in background
-        request("POST", "/vendor/allot", { body: a }).catch(() => {});
+        request("POST", "/vendor/allot", { body: { ...a, entry_link: link } }).catch(() => {});
 
         const { data: existing } = await supabase
           .from("smr_vendor_allotments")

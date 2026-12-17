@@ -1,9 +1,9 @@
+import { assignedProjectId, marketRef, publicStudyId, vmhRef } from "../lib/study";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { CheckCircle2, AlertTriangle, RefreshCw, ArrowRight, Laptop, Smartphone, Tablet } from "lucide-react";
 import { supabase } from "../lib/supabase";
 import {
   recordStudyClickAndCheckAutoPause,
-  findNextAvailableStudy,
   markStudyAttempted,
   evaluateLiveEntranceSecurity,
   signUrlIfNeeded,
@@ -54,7 +54,8 @@ function SurveySession() {
   const [selectedDevice, setSelectedDevice] = useState<string>("");
   const [blockReason, setBlockReason] = useState<string>("");
   const [redirectCountdown, setRedirectCountdown] = useState<number>(1);
-  const [finalUrl, setFinalUrl] = useState<string>("");
+
+  const internalId = useRef("");
   const [dbLiveUrl, setDbLiveUrl] = useState<string>("");
   const [activePolicy, setActivePolicy] = useState<SecurityPolicyConfig>(DEFAULT_SECURITY_POLICY);
   const [clientSecurityOn, setClientSecurityOn] = useState<boolean>(true);
@@ -77,7 +78,16 @@ function SurveySession() {
     params.get("vendor_code") ||
     "VND-AFC01";
   const [vid, setVid] = useState<string>(() => (isAccessKey32(rawVidOrKey) ? "" : rawVidOrKey));
-  const pid = params.get("pid") || "VMHPI000142026";
+  const pid = params.get("pid") || "";
+  const [publicId, setPublicId] = useState(vmhRef(pid) ? pid : "");
+  useEffect(() => {
+    const clean = new URLSearchParams(params);
+    clean.delete("target");
+    if (publicId) clean.set("pid", publicId);
+    if (params.has("target") || (publicId && publicId !== pid)) {
+      history.replaceState(history.state, "", window.location.pathname + "#/prescreener?" + clean);
+    }
+  }, [params, pid, publicId]);
   const rawUid = params.get("uid") || "";
   const uid = useMemo(
     () =>
@@ -87,11 +97,12 @@ function SurveySession() {
     [rawUid]
   );
   const exitKey = "smr:age-exit:" + JSON.stringify([pid, uid]);
-  const [status, setStatus] = useState<"terms" | "checking" | "screening" | "connecting" | "disqualified" | "blocked" | "underage">(() => {
+  const [status, setStatus] = useState<"terms" | "checking" | "screening" | "connecting" | "disqualified" | "blocked" | "underage" | "unavailable">(() => {
+    if (!pid) return "unavailable";
     try { if (sessionStorage.getItem(exitKey)) return "underage"; } catch {}
     return "terms";
   });
-  const targetParam = params.get("target") || "";
+
   const isTest =
     uid.toUpperCase().startsWith("TEST_") ||
     params.get("test") === "1" ||
@@ -133,7 +144,13 @@ function SurveySession() {
 
       // 1. Live Security & Fraud Policy Gate (Duplicate, Bot, Browser Integrity, Allowed Hardware)
       try {
-        const sec = await evaluateLiveEntranceSecurity({ pid, vid: canonicalVid, uid, isTest });
+        const ref = await publicStudyId(pid);
+        if (!active.current) return;
+        setPublicId(ref);
+        const studyId = marketRef(ref) ? ref : await assignedProjectId(pid);
+        if (!studyId) { setStatus("unavailable"); return; }
+        internalId.current = studyId;
+        const sec = await evaluateLiveEntranceSecurity({ pid: studyId, vid: canonicalVid, uid, isTest });
         if (!active.current) return;
         setActivePolicy(sec.policy);
         setClientSecurityOn(sec.clientSecurityEnabled);
@@ -145,30 +162,22 @@ function SurveySession() {
         }
 
         // 2. Track click entrance and automatically evaluate auto-pause condition
-        const result = await recordStudyClickAndCheckAutoPause(pid, canonicalVid, uid);
+        const result = await recordStudyClickAndCheckAutoPause(studyId, canonicalVid, uid);
         if (!active.current) return;
-        if (result.liveUrl && !targetParam) {
-          setDbLiveUrl(result.liveUrl);
+        if (result.autoPaused || !result.isLive || !result.liveUrl) {
+          setStatus("unavailable");
+          return;
         }
-
-        // If the study was auto-paused, is not live, or is missing a liveUrl (and pid is not a direct numeric exchange ID):
-        if (result.autoPaused || !result.isLive || (!result.liveUrl && !targetParam && !/^\d{8,12}$/.test(pid.trim()))) {
-          console.warn(`[Prescreener Waterfall] Study #${pid} is paused or lacks destination. Rerouting respondent to next available study.`);
-          const next = await findNextAvailableStudy(pid, canonicalVid, uid);
-          if (next && active.current) {
-            const nextTarget = next.live_url ? `&target=${encodeURIComponent(next.live_url)}` : "";
-            window.location.hash = `#/prescreener?vid=${encodeURIComponent(canonicalVid)}&pid=${encodeURIComponent(next.project_id)}&uid=${encodeURIComponent(uid)}${nextTarget}&rerouted=1`;
-            return;
-          }
-        }
+        setDbLiveUrl(result.liveUrl);
 
         // 3. Respect Security Policy "Pre-screen" toggle: if disabled, bypass screening questions
         if (sec.policy.preScreenEnabled === false) {
-          void completeScreener(undefined, result.liveUrl, canonicalVid);
+          void completeScreener(undefined, result.liveUrl);
           return;
         }
       } catch (e) {
-        console.warn("Entrance check error:", e);
+        if (active.current) setStatus("unavailable");
+        return;
       }
 
       setStep(1);
@@ -178,7 +187,7 @@ function SurveySession() {
     const timer = setTimeout(initSession, 0);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [uid, pid, rawVidOrKey, targetParam, isTest, status]);
+  }, [uid, pid, rawVidOrKey, isTest, status]);
 
   const TOTAL_STEPS = 3;
   const percent = Math.round(((step + 1) / TOTAL_STEPS) * 100);
@@ -288,53 +297,61 @@ function SurveySession() {
     }, 220);
   };
 
-  const completeScreener = async (_device?: string, overrideLiveUrl?: string, overrideVid?: string) => {
+  const completeScreener = async (_device?: string, overrideLiveUrl?: string) => {
     if (!active.current || !agreed || (status !== "checking" && step !== 2)) return;
     setStatus("connecting");
-    const activeVid = overrideVid || vid || rawVidOrKey || "VND-AFC01";
-
-    // Resolve Final Target Survey URL
-    const rawTarget = targetParam || overrideLiveUrl || dbLiveUrl;
+    const rawTarget = overrideLiveUrl || dbLiveUrl;
+    if (!rawTarget) {
+      setStatus("unavailable");
+      return;
+    }
     let resolved = "";
-    if (rawTarget) {
+    if (marketRef(internalId.current)) {
+      resolved = rawTarget;
+    } else {
+      const respondent = encodeURIComponent(uid);
       resolved = rawTarget
-        .replace(/\[%%pid%%\]/gi, uid)
-        .replace(/%%pid%%/gi, uid)
-        .replace(/\[%%uid%%\]/gi, uid)
-        .replace(/%%uid%%/gi, uid)
-        .replace(/\[#UID#\]/gi, uid)
-        .replace(/\[identifier\]/gi, uid)
-        .replace(/\[RESPONDENT_ID\]/gi, uid)
-        .replace(/\[TransactionId\]/gi, uid)
-        .replace(/\{\{UID\}\}/gi, uid)
-        .replace(/\{PID\}/gi, uid)
-        .replace(/\{UID\}/gi, uid)
-        .replace(/\{RID\}/gi, uid)
-        .replace(/\[UID\]/gi, uid)
-        .replace(/\[uid\]/gi, uid)
-        .replace(/\[rid\]/gi, uid)
-        .replace(/\[RID\]/gi, uid)
-        .replace(/vmhgroupss/gi, uid);
+        .replace(/\[%%pid%%\]/gi, respondent)
+        .replace(/%%pid%%/gi, respondent)
+        .replace(/\[%%uid%%\]/gi, respondent)
+        .replace(/%%uid%%/gi, respondent)
+        .replace(/\[#UID#\]/gi, respondent)
+        .replace(/\[identifier\]/gi, respondent)
+        .replace(/\[RESPONDENT_ID\]/gi, respondent)
+        .replace(/\[TransactionId\]/gi, respondent)
+        .replace(/\{\{UID\}\}/gi, respondent)
+        .replace(/\{PID\}/gi, respondent)
+        .replace(/\{UID\}/gi, respondent)
+        .replace(/\{RID\}/gi, respondent)
+        .replace(/\[UID\]/gi, respondent)
+        .replace(/\[uid\]/gi, respondent)
+        .replace(/\[rid\]/gi, respondent)
+        .replace(/\[RID\]/gi, respondent)
+        .replace(/vmhgroupss/gi, respondent);
       const sep = resolved.includes("?") ? "&" : "?";
       if (!resolved.includes("transaction_id") && !resolved.includes("rid") && !resolved.includes("uid=")) {
         resolved = `${resolved}${sep}transaction_id=${encodeURIComponent(uid)}&rid=${encodeURIComponent(uid)}`;
       }
-      resolved = await signUrlIfNeeded(resolved, pid, uid);
-    } else if (/^\d{8,12}$/.test(pid.trim())) {
-      // Valid numeric Zamplia / PureSpectrum exchange study ID
-      resolved = `https://res.zamplia.com/?vid=2138&isMap=1&sid=${encodeURIComponent(pid)}&username=${encodeURIComponent(activeVid)}&cid=42&transaction_id=${encodeURIComponent(uid)}&rid=${encodeURIComponent(uid)}`;
-    } else {
-      // Study has no destination URL or is closed: gracefully show SMR Quota Full / Complete callback instead of Calibr8 404
-      resolved = `#/callback?status=30&pid=${encodeURIComponent(pid)}&uid=${encodeURIComponent(uid)}&vid=${encodeURIComponent(activeVid)}&reason=study_closed_or_quota_reached`;
+      resolved = await signUrlIfNeeded(resolved, internalId.current || pid, uid);
     }
-
     if (!active.current) return;
-    setFinalUrl(resolved);
 
     redirectTimer.current = window.setTimeout(() => {
       setRedirectCountdown(0);
-      if (resolved.startsWith("#")) window.location.hash = resolved;
-      else window.location.href = resolved;
+      if (marketRef(internalId.current)) {
+        const form = document.createElement("form");
+        form.method = "POST";
+        form.action = resolved;
+        for (const [name, value] of Object.entries({ pid: internalId.current, uid, accepted: "1", adult: "1" })) {
+          const input = document.createElement("input");
+          Object.assign(input, { type: "hidden", name, value });
+          form.appendChild(input);
+        }
+        document.body.appendChild(form);
+        form.submit();
+      } else {
+        window.location.replace(resolved);
+      }
     }, 800);
   };
 
@@ -359,7 +376,7 @@ function SurveySession() {
                 VMH GROUP
               </div>
               <div className="text-[11px] text-slate-500 font-medium">
-                Survey participation
+                Survey participation{publicId && <span className="block font-mono">{publicId}</span>}
               </div>
             </div>
           </div>
@@ -396,6 +413,13 @@ function SurveySession() {
             <p className="mt-2 text-sm leading-6 text-slate-600">
               You must be 18 or older to take this survey. You can close this tab.
             </p>
+          </div>
+        )}
+
+        {status === "unavailable" && (
+          <div className="py-10 text-center">
+            <h1 className="text-xl font-semibold">This survey is unavailable</h1>
+            <p className="mt-2 text-sm text-slate-600">Please check your invitation or contact the team that sent you the link.</p>
           </div>
         )}
 
@@ -588,7 +612,7 @@ function SurveySession() {
                 Connecting to study...
               </div>
               <div className="text-[11px] text-slate-500 truncate font-mono">
-                {finalUrl || "Preparing secure survey link..."}
+                {publicId || "VMH Research Study"}
               </div>
             </div>
           </div>
@@ -606,7 +630,7 @@ function SurveySession() {
             </p>
 
             <a
-              href={`#/callback?status=20&uid=${encodeURIComponent(uid)}&vid=${encodeURIComponent(vid)}&pid=${encodeURIComponent(pid)}&reason=demographic_screenout`}
+              href={`#/callback?status=20&uid=${encodeURIComponent(uid)}&vid=${encodeURIComponent(vid)}&pid=${encodeURIComponent(publicId)}&reason=demographic_screenout`}
               className="inline-flex items-center justify-center px-6 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold transition-colors"
             >
               View Screening Notice
@@ -626,7 +650,7 @@ function SurveySession() {
             </p>
 
             <a
-              href={`#/callback?status=40&uid=${encodeURIComponent(uid)}&vid=${encodeURIComponent(vid)}&pid=${encodeURIComponent(pid)}&reason=security_risk`}
+              href={`#/callback?status=40&uid=${encodeURIComponent(uid)}&vid=${encodeURIComponent(vid)}&pid=${encodeURIComponent(publicId)}&reason=security_risk`}
               className="inline-flex items-center justify-center px-6 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold transition-colors"
             >
               View Security Notice

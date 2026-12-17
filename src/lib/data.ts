@@ -18,6 +18,7 @@ export interface NSurvey {
   type: string;
   endDate?: string;
   createdAt?: string;
+  publicId?: string;
   liveUrl?: string;
   cloned: boolean;
 }
@@ -27,6 +28,7 @@ export function normalizeSurvey(x: any): NSurvey {
   const lang = x.language ?? x.LanguageCode ?? "—";
   const devStr = Array.isArray(x.deviceTypes) ? x.deviceTypes.join(", ") : (x.Device ?? "Both");
   return {
+    publicId: x.vmh_id,
     id: String(x.survey_id ?? x.SurveyId ?? x.surveyId ?? x.project_id ?? x.id),
     name: String(x.survey_name ?? x.name ?? x.Name ?? "Untitled study"),
     client: x.client_name ?? x.client ?? "Direct",

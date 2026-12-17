@@ -222,6 +222,7 @@ function replaceUID(string $url, string $uid, string $projectId = '', string $st
     }
 
     $placeholders = [
+        '{PID}', '{RID}', '[%%uid%%]', '%%uid%%',
         '[%%pid%%]',
         '%%pid%%',
         '[%%PID%%]',
@@ -235,7 +236,7 @@ function replaceUID(string $url, string $uid, string $projectId = '', string $st
         '[RESPONDENT_ID]',
         '[%RESPONDENT_ID%]',
         '{{UID}}',
-        '{{uid}}',
+        '{{uid}}', '{UID}',
         '[RID]',
         '[TransactionId]',
         '[%RID%]',
@@ -497,6 +498,9 @@ if (str_contains($normalizedRoute, 'vendor/auth')) {
 
 
 // -------------------------------------------------------------
+require_once __DIR__ . '/tnb.php';
+require_once __DIR__ . '/study-routing.php';
+
 // SMR Official Swagger UI & Suppliers API Documentation Portal
 // Matching Industry Standard: https://api.surveysherpa.com/api/api-docs/#/
 // -------------------------------------------------------------
@@ -781,13 +785,14 @@ if ($normalizedRoute === 'supplier/getAllSurveys' || $normalizedRoute === 'suppl
             $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
             foreach ($rows as $r) {
                 $pid = (string)($r['project_id'] ?: $r['id']);
+                $pid = vmhPublicStudy($pid);
                 $cpi = (float)($r['vendor_cpi'] ?? $r['cost_per_complete'] ?? 2.50);
                 $totalQuota = (int)($r['quota_limit'] ?? $r['max_limit'] ?? 100);
                 $completes = (int)($r['complete_count'] ?? 0);
                 $remaining = max(0, $totalQuota - $completes);
                 $surveysList[] = [
                     'survey_id' => $pid,
-                    'survey_name' => $r['name'] ?? "Study #{$pid}",
+                    'survey_name' => 'VMH Research Study',
                     'cpi' => $cpi,
                     'loi' => (string)($r['loi'] ?? '15'),
                     'ir' => (string)($r['ir'] ?? '80%'),
@@ -837,6 +842,7 @@ if ($normalizedRoute === 'supplier/getSurveyDetails' || $normalizedRoute === 'su
     }
 
     $detail = null;
+    if (str_starts_with($surveyId, 'VMH-S')) $surveyId = vmhRoute($surveyId)['id'] ?? '';
     if ($db && !empty($surveyId)) {
         try {
             $stmt = $db->prepare("SELECT * FROM projects WHERE project_id = ? OR id = ? LIMIT 1");
@@ -844,9 +850,10 @@ if ($normalizedRoute === 'supplier/getSurveyDetails' || $normalizedRoute === 'su
             $p = $stmt->fetch(PDO::FETCH_ASSOC);
             if ($p) {
                 $pid = (string)($p['project_id'] ?: $p['id']);
+                $pid = vmhPublicStudy($pid);
                 $detail = [
                     'survey_id' => $pid,
-                    'name' => $p['name'],
+                    'name' => 'VMH Research Study',
                     'cpi' => (float)($p['cost_per_complete'] ?? 2.50),
                     'loi' => (string)($p['loi'] ?? '15'),
                     'ir' => (string)($p['ir'] ?? '80%'),
@@ -1352,7 +1359,11 @@ if ($normalizedRoute === 'vendor/allotments' || $normalizedRoute === 'vendor/all
         $vName = (string)($body['vendor_name'] ?? '');
         $vCpi = (float)($body['vendor_cpi'] ?? 1.50);
         $vLimit = (int)($body['quota_limit'] ?? 100);
-        $entryLink = (string)($body['entry_link'] ?? '');
+        $ref = vmhPublicStudy($pId);
+        if (!empty($body['vmh_id']) && preg_match('/^VMH-S[A-F0-9]{18}$/D', $body['vmh_id'])) {
+            $candidate = vmhRoute($body['vmh_id']);
+            if ($candidate && $candidate['id'] === $pId) $ref = $candidate['ref'];
+        }
         $status = (string)($body['status'] ?? 'active');
 
         if (empty($pId) || empty($vIds)) {
@@ -1390,7 +1401,7 @@ if ($normalizedRoute === 'vendor/allotments' || $normalizedRoute === 'vendor/all
                         status = VALUES(status)
                 ");
                 foreach ($vIds as $vId) {
-                    $itemLink = !empty($entryLink) && count($vIds) === 1 ? $entryLink : "https://api.vmhgroupsmr.com/vendor/auth/{$vId}/project/{$pId}?uid=[RESPONDENT_ID]";
+                    $itemLink = "https://api.vmhgroupsmr.com/vendor/auth/{$vId}/project/{$ref}?uid=[RESPONDENT_ID]";
                     $itemName = !empty($vName) && count($vIds) === 1 ? $vName : $vId;
                     $stmt->execute([$pId, $vId, $itemName, $vCpi, $vLimit, $itemLink, $status]);
                 }
@@ -1400,7 +1411,7 @@ if ($normalizedRoute === 'vendor/allotments' || $normalizedRoute === 'vendor/all
         // Also save to JSON file fallback
         $list = file_exists($allotFile) ? (json_decode((string)file_get_contents($allotFile), true) ?: []) : [];
         foreach ($vIds as $vId) {
-            $itemLink = !empty($entryLink) && count($vIds) === 1 ? $entryLink : "https://api.vmhgroupsmr.com/vendor/auth/{$vId}/project/{$pId}?uid=[RESPONDENT_ID]";
+            $itemLink = "https://api.vmhgroupsmr.com/vendor/auth/{$vId}/project/{$ref}?uid=[RESPONDENT_ID]";
             $itemName = !empty($vName) && count($vIds) === 1 ? $vName : $vId;
             $found = false;
             foreach ($list as &$item) {
@@ -1468,7 +1479,7 @@ if ($normalizedRoute === 'vendor/allotments' || $normalizedRoute === 'vendor/all
     }
 
     if (!empty($dbRows)) {
-        echo json_encode(['success' => true, 'data' => $dbRows]);
+        echo json_encode(['success' => true, 'data' => vmhAllotments($dbRows)]);
         exit;
     }
 
@@ -1480,7 +1491,7 @@ if ($normalizedRoute === 'vendor/allotments' || $normalizedRoute === 'vendor/all
         $fileRows = array_values(array_filter($fileRows, fn($a) => ($a['vendor_id'] ?? '') === $filterVid));
     }
 
-    echo json_encode(['success' => true, 'data' => $fileRows]);
+    echo json_encode(['success' => true, 'data' => vmhAllotments($fileRows)]);
     exit;
 }
 
@@ -1722,7 +1733,7 @@ if ($normalizedRoute === 'reports/vendor-details') {
         $studiesStmt->execute([':vname' => $vFilterName, ':vid' => $vFilterId]);
         $rawStudies = $studiesStmt->fetchAll();
 
-        $studies = array_map(function($s) {
+        $studies = array_map(function($s) use ($vFilterId) {
             $quota = (int)($s['quota_limit'] ?? 0);
             $completes = (int)($s['complete_count'] ?? 0);
             $clicks = (int)($s['clicks_count'] ?? 0);
@@ -1731,19 +1742,16 @@ if ($normalizedRoute === 'reports/vendor-details') {
             $fulfillment = $quota > 0 ? round(($completes / $quota) * 100, 1) : ($clicks > 0 ? round(($completes / $clicks) * 100, 1) : 0);
             $cr = $clicks > 0 ? round(($completes / $clicks) * 100, 1) : 0;
             
-            $entry = $s['entry_link'];
-            if (empty($entry) || $entry === 'N/A') {
-                $entry = "https://api.vmhgroupsmr.com/vendor/auth/{$s['assignment_id']}/project/{$s['project_code']}?user=xxxx";
-            } elseif (!str_starts_with($entry, 'http')) {
-                $entry = "https://api.vmhgroupsmr.com/" . ltrim($entry, '/');
-            }
+            $ref = vmhPublicStudy((string)$s['project_code']);
+            $vendor = rawurlencode((string)($vFilterId ?: $s['assignment_id']));
+            $entry = "https://api.vmhgroupsmr.com/vendor/auth/{$vendor}/project/{$ref}?uid=[RESPONDENT_ID]";
 
             return [
                 'assignment_id' => (int)$s['assignment_id'],
-                'project_primary_id' => (int)$s['project_primary_id'],
-                'project_code' => $s['project_code'],
-                'project_name' => $s['project_name'],
-                'client_name' => $s['client_name'],
+                'project_primary_id' => $ref,
+                'project_code' => $ref,
+                'project_name' => 'VMH Research Study',
+                'client_name' => 'VMH GROUP',
                 'cpi' => $cpi,
                 'commission_type' => $s['commission_type'] ?: 'fixed',
                 'cpi_percentage' => (float)$s['cpi_percentage'],
@@ -1973,7 +1981,7 @@ function getNextWaterfallSurvey($db, $vendorId, $currentSurveyId, $currentUid = 
 
 // High-speed Canonical Vendor Link Generator
 if ($normalizedRoute === 'router/generate-vendor-link') {
-    $pId = trim($body['projectId'] ?? $body['project_id'] ?? $_GET['projectId'] ?? '2042481293');
+    $pId = vmhPublicStudy(trim($body['projectId'] ?? $body['project_id'] ?? $_GET['projectId'] ?? ''));
     $vId = trim($body['vendorId'] ?? $body['vendor_id'] ?? $_GET['vendorId'] ?? 'VND-DYN-01');
     $origin = (isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] === 'on' ? 'https' : 'http') . '://' . ($_SERVER['HTTP_HOST'] ?? 'api.vmhgroupsmr.com');
     echo json_encode([
@@ -2000,7 +2008,7 @@ if (
     $uid      = $_GET['uid'] ?? $_GET['UID'] ?? $_GET['rid'] ?? $_GET['transaction_id'] ?? ('UID_' . time());
 
     // Extract path parameters if routed as /vendor/auth/{vendor}/project/{id}
-    if (empty($surveyId) && preg_match('#auth/([^/]+)/project/([^/?]+)#', $normalizedRoute, $pm)) {
+    if (preg_match('#auth/([^/]+)/project/([^/?]+)#', $normalizedRoute, $pm)) {
         $vendorId = $pm[1];
         $surveyId = $pm[2];
     }
@@ -2010,6 +2018,9 @@ if (
         die('<div style="font-family:sans-serif;padding:30px;color:#c00;"><h3>Invalid SMR Request</h3><p>Missing Survey or Project ID in routing request.</p></div>');
     }
 
+    $publicId = vmhPublicStudy((string)$surveyId);
+    $marketRoute = preg_match('/^VMH-S[A-F0-9]{18}$/D', $publicId) ? vmhRoute($publicId) : null;
+    if ($marketRoute) $surveyId = $marketRoute['id'];
     $clientInfo = detectClientInfo();
     $policy = getSecurityPolicy();
     $db = getDbConnection();
@@ -2029,13 +2040,13 @@ if (
     // Fetch Client Security Gate setting
     $clientSecurityEnabled = 1;
     $projRow = null;
-    if ($db) {
+    if ($db && (!$marketRoute || $marketRoute['source'] === 'project')) {
         try {
             $pStmt = $db->prepare("
                 SELECT p.*, c.security_enabled as client_sec, c.client_name, c.client_code 
                 FROM projects p 
                 LEFT JOIN client c ON p.client_id = c.id 
-                WHERE p.project_id = ? OR p.id = ? 
+                WHERE p.project_id = ? OR (p.project_id IS NULL AND p.id = ?)
                 LIMIT 1
             ");
             $pStmt->execute([$surveyId, $surveyId]);
@@ -2063,18 +2074,7 @@ if (
             } catch (Throwable $e) {}
         }
 
-        // If study is paused, route to next waterfall study if available, else redirect to Overquota/Paused callback
-        if (($projRow['status'] ?? '') === 'Paused' || ($projRow['status'] ?? '') === 'Pause') {
-            $nextWF = getNextWaterfallSurvey($db, $vendorId, $surveyId, $uid);
-            if ($nextWF) {
-                header("Location: {$appUrl}/vendor/auth/{$vendorId}/project/{$nextWF}?uid=" . urlencode($uid) . "&waterfall=1", true, 302);
-                exit;
-            } else {
-                $pausedUrl = "{$appUrl}/survey/callback?status=30&vid=" . urlencode($vendorId) . "&pid=" . urlencode($surveyId) . "&reason=study_paused&uid=" . urlencode($uid);
-                header("Location: {$pausedUrl}", true, 302);
-                exit;
-            }
-        }
+        if (!in_array(strtolower($projRow['status'] ?? 'live'), ['active', 'live'], true)) vmhUnavailable();
     }
 
     // Vendor Demand Client Restriction: Ensure vendor is authorized to supply traffic to this client's study
@@ -2111,17 +2111,7 @@ if (
                     }
                 }
 
-                if ($isForbidden) {
-                    $nextWF = getNextWaterfallSurvey($db, $vendorId, $surveyId, $uid);
-                    if ($nextWF) {
-                        header("Location: {$appUrl}/vendor/auth/{$vendorId}/project/{$nextWF}?uid=" . urlencode($uid) . "&waterfall=1", true, 302);
-                        exit;
-                    } else {
-                        $overquotaUrl = "{$appUrl}/survey/callback?status=30&vid=" . urlencode($vendorId) . "&pid=" . urlencode($surveyId) . "&reason=client_not_allowed&uid=" . urlencode($uid);
-                        header("Location: {$overquotaUrl}", true, 302);
-                        exit;
-                    }
-                }
+                if ($isForbidden) vmhUnavailable();
             }
         } catch (Throwable $e) {}
     }
@@ -2130,8 +2120,8 @@ if (
     $allotment = null;
     if ($db) {
         try {
-            $stmt = $db->prepare("SELECT * FROM vendor_allotments WHERE project_id = ? AND vendor_id = ? LIMIT 1");
-            $stmt->execute([$surveyId, $vendorId]);
+            $stmt = $db->prepare("SELECT * FROM vendor_allotments WHERE project_id IN (?, ?) AND vendor_id = ? LIMIT 1");
+            $stmt->execute([$surveyId, $publicId, $vendorId]);
             $allotment = $stmt->fetch();
         } catch (Throwable $e) {}
     }
@@ -2140,7 +2130,7 @@ if (
         if (file_exists($allotFile)) {
             $allAl = json_decode((string)file_get_contents($allotFile), true) ?: [];
             foreach ($allAl as $al) {
-                if (($al['project_id'] ?? '') === $surveyId && ($al['vendor_id'] ?? '') === $vendorId) {
+                if (in_array(($al['project_id'] ?? ''), [$surveyId, $publicId], true) && ($al['vendor_id'] ?? '') === $vendorId) {
                     $allotment = $al;
                     break;
                 }
@@ -2148,7 +2138,7 @@ if (
         }
     }
     if ($allotment && !empty($allotment['quota_limit']) && ((int)($allotment['complete_count'] ?? 0) >= (int)$allotment['quota_limit'])) {
-        $overquotaUrl = "{$appUrl}/survey/callback?status=30&vid=" . urlencode($vendorId) . "&pid=" . urlencode($surveyId) . "&reason=vendor_quota_reached&uid=" . urlencode($uid);
+        $overquotaUrl = "{$appUrl}/survey/callback?status=30&vid=" . urlencode($vendorId) . "&pid=" . urlencode($publicId) . "&reason=vendor_quota_reached&uid=" . urlencode($uid);
         header("Location: {$overquotaUrl}", true, 302);
         exit;
     }
@@ -2177,7 +2167,7 @@ if (
                    ->execute([$uid, $surveyId, $vendorId, "Restricted Device: {$clientInfo['device']}", $clientInfo['ip'], $clientInfo['device']]);
             } catch (Throwable $e) {}
         }
-        $rejectUrl = "{$appUrl}/survey/callback?status=40&vid=" . urlencode($vendorId) . "&pid=" . urlencode($surveyId) . "&ip=" . urlencode($clientInfo['ip']) . "&reason=device_blocked&uid=" . urlencode($uid);
+        $rejectUrl = "{$appUrl}/survey/callback?status=40&vid=" . urlencode($vendorId) . "&pid=" . urlencode($publicId) . "&ip=" . urlencode($clientInfo['ip']) . "&reason=device_blocked&uid=" . urlencode($uid);
         header("Location: {$rejectUrl}", true, 302);
         exit;
     }
@@ -2218,7 +2208,7 @@ if (
                 'ip_address' => $clientInfo['ip'],
                 'device' => $clientInfo['device']
             ]);
-            $rejectUrl = "{$appUrl}/survey/callback?status=40&vid=" . urlencode($vendorId) . "&pid=" . urlencode($surveyId) . "&ip=" . urlencode($clientInfo['ip']) . "&reason=duplicate_ip&uid=" . urlencode($uid);
+            $rejectUrl = "{$appUrl}/survey/callback?status=40&vid=" . urlencode($vendorId) . "&pid=" . urlencode($publicId) . "&ip=" . urlencode($clientInfo['ip']) . "&reason=duplicate_ip&uid=" . urlencode($uid);
             header("Location: {$rejectUrl}", true, 302);
             exit;
         }
@@ -2228,6 +2218,7 @@ if (
     $entryReceipt = bin2hex(random_bytes(16));
     recordLead([
         'entry_hash' => hash('sha256', $entryReceipt),
+        'vmh_id' => $publicId,
         'lead_id' => $uid,
         'project_id' => $surveyId,
         'vendor_id' => $vendorId,
@@ -2254,110 +2245,14 @@ if (
         } catch (Throwable $e) {}
     }
 
-    // 4. Generate or Resolve Survey Destination Link
-    $targetUrl = '';
-
-    // Testing mode proceeds to live survey destination or interactive test bridge
-
-    // Dynamic Destination Link Resolution from MySQL projects & api_surveys
-    if ($db) {
-        try {
-            // 1. Check custom live URL in projects table
-            $pStmt = $db->prepare("SELECT live_url FROM projects WHERE project_id = ? OR id = ? LIMIT 1");
-            $pStmt->execute([$surveyId, $surveyId]);
-            $foundProj = $pStmt->fetchColumn();
-            if (!empty($foundProj)) {
-                $targetUrl = $foundProj;
-            }
-        } catch (Throwable $e) {}
-
-        // 2. Check live URL in api_surveys table
-        if (empty($targetUrl)) {
-            try {
-                $sStmt = $db->prepare("SELECT COALESCE(NULLIF(entry_live_url, ''), NULLIF(LiveUrl, '')) FROM api_surveys WHERE SurveyId = ? OR id = ? LIMIT 1");
-                $sStmt->execute([$surveyId, $surveyId]);
-                $foundSurvey = $sStmt->fetchColumn();
-                if (!empty($foundSurvey)) {
-                    $targetUrl = $foundSurvey;
-                }
-            } catch (Throwable $e) {}
-        }
-    }
-
-    // 2b. Check cached multi-client partner feed URLs (SurveySherpa / TNB / Custom REST feeds)
-    if (empty($targetUrl)) {
-        $feedUrlCache = sys_get_temp_dir() . '/smr_feed_urls_cache.json';
-        if (file_exists($feedUrlCache)) {
-            $urlMap = json_decode((string)file_get_contents($feedUrlCache), true);
-            if (is_array($urlMap) && !empty($urlMap[(string)$surveyId])) {
-                $targetUrl = (string)$urlMap[(string)$surveyId];
-            }
-        }
-    }
-
-    // 3. If numeric survey ID and no custom URL, query Zamplia GenerateLink API
-    if (empty($targetUrl) && (ctype_digit((string)$surveyId) || is_numeric($surveyId))) {
-        $gen = zampliaRequest('/Surveys/GenerateLink', [
-            'SurveyId' => $surveyId,
-            'IpAddress' => $clientInfo['ip'],
-            'TransactionId' => $uid
-        ]);
-
-        if ($gen['success'] && !empty($gen['data'][0]['LiveLink'])) {
-            $targetUrl = $gen['data'][0]['LiveLink'];
-        }
-    }
-
-    // 4. Fallback to Zamplia live gateway if numeric survey ID
-    if (empty($targetUrl) && (ctype_digit((string)$surveyId) || is_numeric($surveyId))) {
-        $targetUrl = "https://res.zamplia.com/?vid=2138&isMap=1&sid={$surveyId}&username={$vendorId}&cid=42";
-    }
-
-    // 5. Fallback for cloned studies: check parent study live URL
-    if (empty($targetUrl) && $db) {
-        try {
-            $pStmt = $db->prepare("SELECT project_name, description FROM projects WHERE project_id = ? OR id = ? LIMIT 1");
-            $pStmt->execute([$surveyId, $surveyId]);
-            $pRow = $pStmt->fetch(PDO::FETCH_ASSOC);
-            $pName = $pRow['project_name'] ?? '';
-            $pDesc = $pRow['description'] ?? '';
-
-            $srcId = null;
-            if (!empty($pDesc) && preg_match('#(?:Cloned from Study \\#|Cloned from Project \\#)(\\d+)#i', $pDesc, $cm)) {
-                $srcId = $cm[1];
-            } elseif (!empty($pName) && preg_match('#(\\d{6,})#', $pName, $nm)) {
-                $srcId = $nm[1];
-            }
-
-            if ($srcId) {
-                $srcStmt = $db->prepare("SELECT live_url FROM projects WHERE id = ? OR project_id = ? LIMIT 1");
-                $srcStmt->execute([$srcId, $srcId]);
-                $srcUrl = $srcStmt->fetchColumn();
-                if (!empty($srcUrl)) {
-                    $targetUrl = $srcUrl;
-                }
-                if (empty($targetUrl)) {
-                    $sStmt = $db->prepare("SELECT COALESCE(NULLIF(entry_live_url, ''), NULLIF(LiveUrl, '')) FROM api_surveys WHERE SurveyId = ? OR id = ? LIMIT 1");
-                    $sStmt->execute([$srcId, $srcId]);
-                    $srcSurv = $sStmt->fetchColumn();
-                    if (!empty($srcSurv)) {
-                        $targetUrl = $srcSurv;
-                    }
-                }
-                if (empty($targetUrl) && (ctype_digit((string)$srcId) || is_numeric($srcId))) {
-                    $targetUrl = "https://res.zamplia.com/?vid=2138&isMap=1&sid={$srcId}&username={$vendorId}&cid=42";
-                }
-            }
-        } catch (Throwable $e) {}
-    }
-
+    // The provider URL is resolved only at launch, never from a query parameter.
     $isExplicitBridge = !empty($_GET['bridge']);
     $isTestSession = !empty($_GET['test']) || str_starts_with(strtoupper((string)$uid), 'TEST');
 
     // 4. Pre-Screener Gate Check: Pre-qualify respondent before survey starts
     // The test bridge only simulates outcomes. A URL flag cannot accept the survey terms.
     if (!$isExplicitBridge) {
-        $screenerUrl = "{$appUrl}/#/prescreener?vid=" . urlencode($vendorId) . "&pid=" . urlencode($surveyId) . "&uid=" . urlencode($uid) . ($isTestSession ? "&test=1" : "") . (!empty($targetUrl) ? "&target=" . urlencode($targetUrl) : "");
+        $screenerUrl = "{$appUrl}/#/prescreener?vid=" . urlencode($vendorId) . "&pid=" . urlencode($publicId) . "&uid=" . urlencode($uid) . ($isTestSession ? "&test=1" : "");
         $screenerUrl .= "&entry=" . $entryReceipt;
         header('Cache-Control: no-store');
         header("Location: {$screenerUrl}", true, 302);
@@ -2368,10 +2263,8 @@ if (
     if ($isExplicitBridge) {
         // Render SMR Survey Interactive Test Runner Bridge
         header('Content-Type: text/html; charset=utf-8');
-        $projName = $projRow['name'] ?? "Research Survey Study #{$surveyId}";
-        $projCpi = number_format((float)($projRow['cost_per_complete'] ?? 2.50), 2);
-        $vRevShare = 30; // 30% RevShare Standard
-        $vPayout = number_format((float)$projCpi * ($vRevShare / 100), 2);
+        $surveyId = $publicId;
+        $projName = 'VMH Research Study';
         $origin = "{$proto}://{$hostName}";
 
         echo '<!DOCTYPE html><html><head><title>VMH SMR &bull; Survey Test Bridge - ' . htmlspecialchars($surveyId) . '</title>';
@@ -2400,9 +2293,8 @@ if (
         echo '</div>';
         echo '<div class="grid">';
         echo '<div class="info-box"><div class="info-lbl">Project ID / Study</div><div class="info-val">' . htmlspecialchars($surveyId) . ' (' . htmlspecialchars($projName) . ')</div></div>';
-        echo '<div class="info-box"><div class="info-lbl">Assigned Vendor</div><div class="info-val">' . htmlspecialchars($vendorId) . ' (RevShare: ' . $vRevShare . '%)</div></div>';
+        echo '<div class="info-box"><div class="info-lbl">Assigned Vendor</div><div class="info-val">' . htmlspecialchars($vendorId) . '</div></div>';
         echo '<div class="info-box"><div class="info-lbl">Respondent UID</div><div class="info-val">' . htmlspecialchars($uid) . '</div></div>';
-        echo '<div class="info-box"><div class="info-lbl">Client CPI / Vendor Payout</div><div class="info-val">$' . $projCpi . ' &rarr; $' . $vPayout . '</div></div>';
         echo '</div>';
         echo '<p style="font-size:13px;color:#cbd5e1;margin-bottom:14px">Select an outcome below to test live router settlement, postback logging, and branded return screens:</p>';
         echo '<div class="btn-grid">';
@@ -2416,19 +2308,6 @@ if (
         exit;
     }
 
-    // If no target URL configured and respondent passed screener:
-    if (empty($targetUrl)) {
-        $unavailableUrl = "{$appUrl}/survey/callback?status=30&vid=" . urlencode($vendorId) . "&pid=" . urlencode($surveyId) . "&reason=survey_unavailable&uid=" . urlencode($uid);
-        header("Location: {$unavailableUrl}", true, 302);
-        exit;
-    }
-
-    // Replace UID placeholders on client URL
-    $finalSurveyUrl = replaceUID($targetUrl, $uid, (string)$surveyId);
-
-    // 302 Fast Redirect to actual survey
-    header("Location: {$finalSurveyUrl}", true, 302);
-    exit;
 }
 
 // -------------------------------------------------------------
@@ -2494,7 +2373,11 @@ if (
         } catch (Throwable $e) {}
     }
     if (empty($vendorId)) $vendorId = 'VND-DYN-01';
-    if (empty($surveyId)) $surveyId = '2042481293';
+    if (empty($surveyId)) $surveyId = 'VMH';
+    $callbackRef = vmhPublicStudy((string)$surveyId);
+    if (preg_match('/^VMH-S[A-F0-9]{18}$/D', $surveyId)) {
+        $surveyId = vmhRoute($surveyId)['id'] ?? $surveyId;
+    }
 
     $timeSpent = max(1, time() - $startTime);
     $isTest = !empty($_GET['test']) || str_starts_with(strtoupper($uid), 'TEST_') || !empty($_GET['simulate']);
@@ -2651,7 +2534,8 @@ if (
     // 1. UID Mapping: Replace [UID], [#UID#], vmhgroupss with respondent UID
     $statusCodes = ['complete' => 10, 'terminate' => 20, 'overquota' => 30, 'security' => 40];
     $statusNumCode = $statusCodes[$statusParam] ?? 10;
-    $baseUrlWithUid = replaceUID($vendorReturnUrl, $uid, (string)$surveyId, (string)$statusNumCode);
+    $publicId = $callbackRef;
+    $baseUrlWithUid = replaceUID($vendorReturnUrl, $uid, $publicId, (string)$statusNumCode);
 
     // 2. Market Xcel Anti-Tamper SHA3-256 Hashing
     $finalVendorUrl = buildHashedRedirectUrl($baseUrlWithUid, $secretKey);
@@ -2668,7 +2552,7 @@ if (
             'supplierId' => $vendorObj['vendor_id'] ?? $vendorId,
             'respondentId' => $uid,
             'status' => $s2sStatusNum,
-            'projectId' => $surveyId,
+            'projectId' => $publicId,
             'timestamp' => time(),
             'hash' => computeSha3Hash($uid, $secretKey)
         ]);
@@ -2677,28 +2561,7 @@ if (
     $isPreviewMode = !empty($_GET['preview']) || !empty($_GET['preview_mode']);
     $isTest = !empty($_GET['test']) || str_starts_with(strtoupper($uid), 'TEST_') || !empty($_GET['simulate']);
 
-    // Continuous Waterfall Traffic Router:
-    // 1. Terminate, QuotaFull, Security: DO NOT show terminate screen! Immediately 302 redirect to next survey.
-    // 2. Complete: Show complete screen for 5 seconds countdown, then auto-redirect to next survey.
-    // 3. Preview mode (from Dashboard "Test SMR Branded End Pages"): Shows the Branded End Page with countdown to next study.
-    $chainCount = (int)($_GET['chain'] ?? 0);
-    $nextSurveyId = getNextWaterfallSurvey($db, $vendorId, $surveyId, $uid);
-
-    if ($statusParam !== 'complete' && !$isPreviewMode) {
-        // Transparent instant re-route without showing terminate/quota page
-        if (!empty($nextSurveyId) && $chainCount < 10) {
-            $nextChain = $chainCount + 1;
-            $waterfallUrl = "{$appUrl}/vendor/auth/{$vendorId}/project/{$nextSurveyId}?uid=" . urlencode($uid) . "&chain={$nextChain}&waterfall=1";
-            header("Location: {$waterfallUrl}", true, 302);
-            exit;
-        }
-    } else {
-        // Complete or Preview Mode: queue next survey for 5-second countdown redirect
-        if (!empty($nextSurveyId)) {
-            $nextChain = $chainCount + 1;
-            $finalVendorUrl = "{$appUrl}/vendor/auth/{$vendorId}/project/{$nextSurveyId}?uid=" . urlencode($uid) . "&chain={$nextChain}&waterfall=1";
-        }
-    }
+    // Direct study callbacks always return to the assigned vendor.
 
     // Direct Branded End Page Rendering for /survey/complete, /survey/terminate, /survey/overquota, /survey/security
     // OR when preview mode is on, OR vendor return points back to SMR preview
@@ -2716,7 +2579,7 @@ if (
     );
 
     if ($isDirectDisplayRoute) {
-        renderSMRBrandedEndPage($statusParam, $vendorId, $surveyId, $uid, $finalVendorUrl, $db);
+        renderSMRBrandedEndPage($statusParam, $vendorId, $publicId, $uid, $finalVendorUrl, $db);
         exit;
     }
 
@@ -2731,7 +2594,7 @@ function renderSMRBrandedEndPage($statusParam, $vendorId, $surveyId, $uid, $targ
     $clientIp = $clientInfo['ip'] ?? ($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1');
 
     // Fetch live project details from MySQL
-    $projName = "Survey Study #{$surveyId}";
+    $projName = 'VMH Research Study';
     $projCpi = 2.50;
     if ($db) {
         try {
@@ -2739,7 +2602,7 @@ function renderSMRBrandedEndPage($statusParam, $vendorId, $surveyId, $uid, $targ
             $stmt->execute([$surveyId, $surveyId]);
             $p = $stmt->fetch(PDO::FETCH_ASSOC);
             if ($p) {
-                if (!empty($p['name'])) $projName = $p['name'];
+
                 if (isset($p['cost_per_complete'])) $projCpi = (float)$p['cost_per_complete'];
             }
         } catch (Throwable $e) {}
@@ -3149,7 +3012,7 @@ function fetchPartnerClientFeed(array $client, bool $forceRefresh = false): arra
     if ($httpCode < 200 || $httpCode >= 300 || !$resp) {
         if (file_exists($cacheFile)) {
             $cached = json_decode((string)file_get_contents($cacheFile), true);
-            if (is_array($cached)) return $cached;
+            if (is_array($cached) && time() - filemtime($cacheFile) < 300) return $cached;
         }
         return [];
     }
@@ -3240,55 +3103,37 @@ function getMergedSurveysWithDbProjects($zampliaSurveys = [], $partnerSurveys = 
         } catch (Throwable $e) {}
     }
 
-    $seenIds = [];
+    // Preserve the source when two partners allocate the same numeric ID.
     $result = [];
-    $urlMap = [];
-
-    // 1. DB projects (cloned & custom studies) take first priority
-    foreach ($dbProjects as $p) {
-        $sid = (string)($p['survey_id'] ?? $p['id']);
-        if (!isset($seenIds[$sid])) {
-            $seenIds[$sid] = true;
-            $result[] = $p;
-            if (!empty($p['live_url'])) $urlMap[$sid] = $p['live_url'];
-        }
+    $seen = [];
+    $add = static function (array $row, string $source) use (&$result, &$seen) {
+        $id = (string)($row['survey_id'] ?? $row['SurveyId'] ?? $row['id'] ?? '');
+        $ref = vmhStudyId($id, $source);
+        if ($id === '' || isset($seen[$ref])) return;
+        $seen[$ref] = true;
+        $row['vmh_id'] = $ref;
+        $row['_route_source'] = $source;
+        $result[] = $row;
+    };
+    foreach ($dbProjects as $p) $add($p, 'project');
+    foreach ($zampliaSurveys as $s) {
+        $s['client'] = $s['client_name'] = 'Zamplia Global';
+        $s['client_id'] = 51;
+        $add($s, 'zamplia');
     }
-    // 2. Zamplia allocated inventory (all assigned to Zamplia Global)
-    if (is_array($zampliaSurveys)) {
-        foreach ($zampliaSurveys as $s) {
-            $sid = (string)($s['SurveyId'] ?? $s['survey_id'] ?? $s['id'] ?? '');
-            if ($sid && !isset($seenIds[$sid])) {
-                $seenIds[$sid] = true;
-                $s['client'] = 'Zamplia Global';
-                $s['client_name'] = 'Zamplia Global';
-                $s['client_id'] = 51;
-                $result[] = $s;
-            }
-        }
+    foreach ($partnerSurveys as $ps) {
+        $code = strtolower(trim((string)($ps['clientCode'] ?? $ps['client'] ?? 'partner')));
+        $add($ps, 'partner:' . $code);
     }
-    // 3. Other active client partner feeds (SurveySherpa, TNB, Custom REST APIs)
-    if (is_array($partnerSurveys)) {
-        foreach ($partnerSurveys as $ps) {
-            $sid = (string)($ps['survey_id'] ?? $ps['id'] ?? '');
-            $cSlug = strtolower((string)($ps['clientCode'] ?? $ps['client'] ?? 'partner'));
-            $dedupKey = $cSlug . '::' . $sid;
-            if ($sid && !isset($seenIds[$sid]) && !isset($seenIds[$dedupKey])) {
-                $seenIds[$sid] = true;
-                $seenIds[$dedupKey] = true;
-                $result[] = $ps;
-                if (!empty($ps['live_url'])) $urlMap[$sid] = $ps['live_url'];
-            }
-        }
+    $file = vmhRouteCache();
+    $tmp = tempnam(sys_get_temp_dir(), 'vmh-route-');
+    if ($tmp && file_put_contents($tmp, json_encode(vmhRouteIndex($result)), LOCK_EX)) {
+        if (!@rename($tmp, $file)) @unlink($tmp);
     }
-
-    if (!empty($urlMap) || is_file(sys_get_temp_dir() . '/smr_feed_urls_cache.json')) {
-        @file_put_contents(sys_get_temp_dir() . '/smr_feed_urls_cache.json', json_encode($urlMap), LOCK_EX);
-    }
-
     return $result;
 }
 
-require_once __DIR__ . '/tnb.php';
+
 
 function fetchAllMarketplaceSurveys(bool $forceRefresh = false): array {
     global $CACHE_FILE;
@@ -3320,7 +3165,7 @@ function fetchAllMarketplaceSurveys(bool $forceRefresh = false): array {
             if ($res['success'] && !empty($res['data'])) {
                 $zampliaList = $res['data'];
                 @file_put_contents($CACHE_FILE, json_encode($zampliaList), LOCK_EX);
-            } elseif (file_exists($CACHE_FILE)) {
+            } elseif (file_exists($CACHE_FILE) && time() - filemtime($CACHE_FILE) < 300) {
                 $zampliaList = json_decode((string)file_get_contents($CACHE_FILE), true) ?: [];
             }
         }
@@ -3363,12 +3208,25 @@ if (preg_match('#^zamplia/(details|qualifications|quotas)/TNB-([0-9]+)$#', $norm
 
 if ($normalizedRoute === 'zamplia' || $normalizedRoute === 'zamplia/surveys') {
     $res = fetchAllMarketplaceSurveys(false);
+    header('Cache-Control: private, no-store');
+    if (!vmhStaffInventory()) {
+        $safe = array_map('vmhSupplierRow', $res['merged']);
+        echo json_encode(['success' => true, 'data' => $safe, 'total' => count($safe), 'supplier_view' => true]);
+        exit;
+    }
     $merged = $res['merged'];
+    foreach ($merged as &$row) unset($row['_route_source']);
+    unset($row);
     echo json_encode(['success' => true, 'data' => $merged, 'total' => count($merged), 'clientCounts' => $res['clientCounts'], 'tnb' => $res['tnb']]);
     exit;
 }
 
 if ($normalizedRoute === 'zamplia/sync') {
+    if (!vmhStaffInventory()) {
+        http_response_code(403);
+        echo json_encode(['success' => false, 'message' => 'Sign in with a staff account to sync the marketplace.']);
+        exit;
+    }
     $res = fetchAllMarketplaceSurveys(true);
     $merged = $res['merged'];
     $parts = [];
@@ -3880,7 +3738,8 @@ if ($normalizedRoute === 'vendor/bulk-assign' || $normalizedRoute === 'manage/ve
             if ($finalCpi <= 0) $finalCpi = 0.70;
 
             // Generate entry link
-            $entryLink = "{$origin}/vendor/auth/{$vendorId}/project/{$projCode}?uid=[RESPONDENT_ID]";
+            $ref = vmhPublicStudy((string)$projCode);
+            $entryLink = "{$origin}/vendor/auth/{$vendorId}/project/{$ref}?uid=[RESPONDENT_ID]";
 
             // Check if already in vendor_allotments
             $chkAssignment = $db->prepare("SELECT id FROM vendor_allotments WHERE vendor_id = ? AND project_id = ? LIMIT 1");
@@ -3913,8 +3772,8 @@ if ($normalizedRoute === 'vendor/bulk-assign' || $normalizedRoute === 'manage/ve
 
             $assignedResults[] = [
                 'assignment_id' => $assignmentId,
-                'project_id' => $projCode,
-                'project_name' => $projName,
+                'project_id' => $ref,
+                'project_name' => 'VMH Research Study',
                 'client_cpi' => $clientCpi,
                 'vendor_cpi' => $finalCpi,
                 'quota_limit' => $quotaLimit,

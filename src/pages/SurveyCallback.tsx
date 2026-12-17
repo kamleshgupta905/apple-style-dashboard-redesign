@@ -1,3 +1,4 @@
+import { publicStudyId } from "../lib/study";
 import { useState, useMemo, useEffect, useRef } from "react";
 import {
   CheckCircle2,
@@ -14,13 +15,11 @@ import {
 } from "lucide-react";
 import { supabase } from "../lib/supabase";
 import {
-  findNextAvailableStudy,
   recordStudyComplete,
   recordStudyDisqualify,
   checkSpeederOnComplete,
   verifyIncomingRedirectHash,
   signUrlIfNeeded,
-  type NextStudyCandidate,
 } from "../lib/waterfall";
 import { isAccessKey32, resolveVendorByAccessKey } from "../lib/partnerKey";
 
@@ -75,24 +74,23 @@ export function SurveyCallback() {
   const isSecurity = status === "40";
 
   const [activeVid, setActiveVid] = useState<string>(vid);
-  const [activePid, setActivePid] = useState<string>(pid);
+  const [activePid, setActivePid] = useState<string>("VMH");
   const [vendorCallbackUrl, setVendorCallbackUrl] = useState<string>("");
   const [vendorName, setVendorName] = useState<string>("");
   const [countdown, setCountdown] = useState<number | null>(null);
-  const [nextCandidate, setNextCandidate] = useState<NextStudyCandidate | null>(null);
   const [isRouting, setIsRouting] = useState<boolean>(true);
   const [noMoreSurveys, setNoMoreSurveys] = useState<boolean>(false);
 
   const hasProcessedRef = useRef(false);
 
-  // 1. Process Database records, Security Gate (Hash + Speeder), & Waterfall Reroute Lookup
+  // 1. Process Database records, Security Gate (Hash + Speeder),
   useEffect(() => {
     if (hasProcessedRef.current) return;
     hasProcessedRef.current = true;
 
     const prevTitle = document.title;
 
-    const processOutcomeAndWaterfall = async () => {
+    const processOutcome = async () => {
       let resolvedStatus = initialStatus;
       let resolvedReason = customReason;
 
@@ -145,7 +143,8 @@ export function SurveyCallback() {
       }
 
       if (resolvedVid) setActiveVid(resolvedVid);
-      if (resolvedPid) setActivePid(resolvedPid);
+      const publicId = await publicStudyId(resolvedPid).catch(() => "VMH");
+      setActivePid(publicId);
 
       // 1B. Live Security Verification for Status 10 (Complete)
       if (resolvedStatus === "10") {
@@ -186,7 +185,7 @@ export function SurveyCallback() {
 
       document.title = outcomeIsComplete
         ? "VMH GROUP • Survey Completed"
-        : "VMH GROUP • Connecting to Next Survey";
+        : "VMH GROUP • Survey status";
 
       // 1C. Fetch Vendor details & Callback target
       let targetCallback = "";
@@ -218,9 +217,9 @@ export function SurveyCallback() {
                 .replace(/\[rid\]/gi, uid)
                 .replace(/\[RID\]/gi, uid)
                 .replace(/\[ID\]/gi, uid)
-                .replace(/\[PID\]/gi, resolvedPid)
-                .replace(/\[pid\]/gi, resolvedPid)
-                .replace(/\[STUDY_ID\]/gi, resolvedPid);
+                .replace(/\[PID\]/gi, publicId)
+                .replace(/\[pid\]/gi, publicId)
+                .replace(/\[STUDY_ID\]/gi, publicId);
               targetCallback = await signUrlIfNeeded(targetCallback, resolvedPid, uid);
               setVendorCallbackUrl(targetCallback);
             }
@@ -243,39 +242,15 @@ export function SurveyCallback() {
         );
       }
 
-      // 1E. Smart Waterfall: Find the next live available survey for this respondent
-      const candidate = await findNextAvailableStudy(resolvedPid, resolvedVid, uid);
-      if (candidate) {
-        setNextCandidate(candidate);
-      }
-
       setVerifying(false);
-
-      if (outcomeIsComplete) {
-        setIsRouting(false);
-        setCountdown(5);
-      } else {
-        // Immediately redirect respondent to next survey on Terminate / Quota / Security!
-        if (candidate) {
-          const targetQuery = candidate.live_url ? `&target=${encodeURIComponent(candidate.live_url)}` : "";
-          setTimeout(() => {
-            window.location.hash = `#/prescreener?vid=${encodeURIComponent(resolvedVid)}&pid=${encodeURIComponent(candidate.project_id)}&uid=${encodeURIComponent(uid)}${targetQuery}&rerouted=1`;
-          }, 350);
-        } else {
-          const finalDest = returnUrl || targetCallback;
-          if (finalDest) {
-            setTimeout(() => {
-              window.location.href = finalDest;
-            }, 500);
-          } else {
-            setIsRouting(false);
-            setNoMoreSurveys(true);
-          }
-        }
-      }
+      setIsRouting(false);
+      const destination = returnUrl || targetCallback;
+      if (outcomeIsComplete) setCountdown(destination ? 5 : null);
+      else if (destination) setTimeout(() => { window.location.href = destination; }, 500);
+      else setNoMoreSurveys(true);
     };
 
-    void processOutcomeAndWaterfall();
+    void processOutcome();
 
     return () => {
       document.title = prevTitle;
@@ -283,24 +258,13 @@ export function SurveyCallback() {
   }, [pid, vid, uid, initialStatus, customReason, returnUrl, providedHash, isTest]);
 
   // 2. Countdown Effect for Complete Page (Status 10)
-  // Keeps the Complete page visible for exactly 5 seconds, then auto-redirects to another survey!
+  // Keeps the Complete page visible for exactly 5 seconds, then returns to the panel.
   useEffect(() => {
     if (verifying || !isComplete || countdown === null) return;
 
     if (countdown <= 0) {
-      if (nextCandidate) {
-        // Next survey found: redirect respondent to continue earning!
-        const targetQuery = nextCandidate.live_url ? `&target=${encodeURIComponent(nextCandidate.live_url)}` : "";
-        window.location.hash = `#/prescreener?vid=${encodeURIComponent(activeVid)}&pid=${encodeURIComponent(nextCandidate.project_id)}&uid=${encodeURIComponent(uid)}${targetQuery}&rerouted=1`;
-      } else {
-        // No other survey: redirect back to vendor complete callback
-        const dest = returnUrl || vendorCallbackUrl;
-        if (dest) {
-          window.location.href = dest;
-        } else {
-          setNoMoreSurveys(true);
-        }
-      }
+      const dest = returnUrl || vendorCallbackUrl;
+      if (dest) window.location.href = dest;
       return;
     }
 
@@ -309,7 +273,7 @@ export function SurveyCallback() {
     }, 1000);
 
     return () => clearTimeout(t);
-  }, [verifying, countdown, isComplete, nextCandidate, activeVid, uid, returnUrl, vendorCallbackUrl]);
+  }, [verifying, countdown, isComplete, returnUrl, vendorCallbackUrl]);
 
   const effectiveReturnUrl = returnUrl || vendorCallbackUrl;
 
@@ -372,7 +336,7 @@ export function SurveyCallback() {
   // -------------------------------------------------------------
   // VIEW A: Seamless Matching Transition (When Terminated / Quota / Security)
   // Per user requirement: Do NOT show negative terminate page!
-  // Reroutes automatically to another survey!
+  // Return to the panel when it has a callback.
   // -------------------------------------------------------------
   if (!isComplete && (isRouting || !noMoreSurveys)) {
     return (
@@ -411,15 +375,15 @@ export function SurveyCallback() {
           </div>
 
           <h2 className="text-xl font-bold text-slate-900 tracking-tight mb-2">
-            Matching You to Next Survey...
+            Returning to your panel
           </h2>
           <p className="text-sm text-slate-500 max-w-sm mb-6 leading-relaxed">
-            Finding another available paid research study for your profile. Connecting automatically...
+            Thank you for your time.
           </p>
 
           <div className="w-full p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-center gap-2 text-xs text-slate-600 font-mono">
             <Loader2 className="w-3.5 h-3.5 text-indigo-600 animate-spin" />
-            <span>Scanning live marketplace inventory</span>
+            <span>Please wait</span>
           </div>
         </div>
       </div>
@@ -438,7 +402,7 @@ export function SurveyCallback() {
           </div>
           <h2 className="text-xl font-bold text-slate-900 mb-2">Session Concluded</h2>
           <p className="text-sm text-slate-500 mb-6 leading-relaxed">
-            Thank you for your time. You have participated in all research studies currently available for your profile today.
+            Thank you for your time. You can close this window.
           </p>
           {effectiveReturnUrl ? (
             <a
@@ -464,7 +428,7 @@ export function SurveyCallback() {
 
   // -------------------------------------------------------------
   // VIEW C: Survey Completed (Status 10)
-  // Shown for exactly 5 seconds, then auto-redirects to another survey!
+  // Shown for exactly 5 seconds, then returns to the panel.
   // -------------------------------------------------------------
   return (
     <div className="min-h-screen w-full bg-[#f6f7f9] text-[#111317] flex flex-col items-center justify-center p-4 sm:p-6">
@@ -510,17 +474,18 @@ export function SurveyCallback() {
           Thank you for sharing your opinions. Your response has been recorded and your incentive will be credited.
         </p>
 
-        {/* 5-Second Auto-Reroute Indicator Banner */}
+        {countdown !== null && (
         <div className="w-full mb-5 p-3 rounded-xl bg-indigo-50/70 border border-indigo-200/70 flex items-center justify-between text-xs text-indigo-900">
           <span className="flex items-center gap-2 font-medium">
             <Loader2 className="w-3.5 h-3.5 text-indigo-600 animate-spin" />
-            Redirecting to next available survey in:
+            Returning to your panel in
           </span>
           <span className="font-mono font-bold text-indigo-700 bg-white px-2.5 py-1 rounded-md border border-indigo-200 text-xs tabular-nums">
             {countdown !== null && countdown > 0 ? `${countdown}s` : "Connecting..."}
           </span>
         </div>
 
+        )}
         {/* Study Details Table Card */}
         <div className="w-full bg-slate-50 rounded-xl border border-slate-200 p-4 sm:p-5 mb-6 text-left">
           <div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider mb-3 flex items-center justify-between">
@@ -589,19 +554,7 @@ export function SurveyCallback() {
 
         {/* Action Buttons */}
         <div className="w-full space-y-2.5">
-          {nextCandidate ? (
-            <button
-              type="button"
-              onClick={() => {
-                const targetQuery = nextCandidate.live_url ? `&target=${encodeURIComponent(nextCandidate.live_url)}` : "";
-                window.location.hash = `#/prescreener?vid=${encodeURIComponent(activeVid)}&pid=${encodeURIComponent(nextCandidate.project_id)}&uid=${encodeURIComponent(uid)}${targetQuery}&rerouted=1`;
-              }}
-              className="w-full inline-flex items-center justify-center gap-2 py-3 px-6 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold transition-colors cursor-pointer"
-            >
-              Start Next Survey Now
-              <ArrowRight className="w-4 h-4" />
-            </button>
-          ) : effectiveReturnUrl ? (
+          {effectiveReturnUrl ? (
             <a
               href={effectiveReturnUrl}
               className="w-full inline-flex items-center justify-center gap-2 py-3 px-6 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold transition-colors cursor-pointer"
@@ -619,15 +572,6 @@ export function SurveyCallback() {
             </button>
           )}
 
-          <div className="pt-2">
-            <a
-              href="#/prescreener"
-              className="text-xs text-slate-500 hover:text-slate-700 transition-colors inline-flex items-center gap-1"
-            >
-              Take another survey
-              <ChevronRight className="w-3 h-3" />
-            </a>
-          </div>
         </div>
       </div>
     </div>

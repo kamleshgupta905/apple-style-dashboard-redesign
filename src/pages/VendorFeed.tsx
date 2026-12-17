@@ -119,7 +119,7 @@ export function VendorFeed() {
           api.get<{ data: any[] }>("/zamplia").catch(() => ({ data: [] })),
         ]);
 
-        const surveys = buildSanitizedSupplyStudies({
+        const surveys = await buildSanitizedSupplyStudies({
           vendorCode: vendor.vendor_code,
           accessKey: effectiveKey,
           allots: allotsRes.data || [],

@@ -1,3 +1,4 @@
+import { publicStudyId, studyTitle } from "../lib/study";
 import { useEffect, useState, useMemo } from "react";
 import { Loader2, AlertCircle, ArrowRight, ShieldCheck, CheckCircle2, Layers } from "lucide-react";
 import { supabase } from "../lib/supabase";
@@ -78,13 +79,13 @@ export function VendorRouter() {
           return;
         }
 
-        setMatchedStudy({ id: candidate.project_id, name: candidate.project_name });
+        const ref = await publicStudyId(candidate.project_id);
+        setMatchedStudy({ id: ref, name: studyTitle });
         setStatus("routing");
 
         // Smooth transition to prescreener after brief delay
         setTimeout(() => {
-          const targetQuery = candidate.live_url ? `&target=${encodeURIComponent(candidate.live_url)}` : "";
-          window.location.hash = `#/prescreener?vid=${encodeURIComponent(canonicalVid)}&pid=${encodeURIComponent(candidate.project_id)}&uid=${encodeURIComponent(uid)}${targetQuery}`;
+          window.location.hash = `#/prescreener?vid=${encodeURIComponent(canonicalVid)}&pid=${encodeURIComponent(ref)}&uid=${encodeURIComponent(uid)}`;
         }, 600);
 
       } catch (e) {

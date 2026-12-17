@@ -1,3 +1,4 @@
+import { assignedRef, studyLabels, studyTitle } from "./study.ts";
 import { supabase } from "./supabase.ts";
 
 const KEY_STORE_POLICY_KEY = "vendor_api_keys";
@@ -193,14 +194,14 @@ export interface SanitizedSupplyStudy {
 }
 
 /** Strict allowlist projection stripping all client names, client CPIs, margins, and upstream URLs. */
-export function buildSanitizedSupplyStudies(args: {
+export async function buildSanitizedSupplyStudies(args: {
   vendorCode: string;
   accessKey: string;
   allots: any[];
   projects: any[];
   market?: any[];
   origin: string;
-}): SanitizedSupplyStudy[] {
+}): Promise<SanitizedSupplyStudy[]> {
   const { vendorCode, accessKey, allots, projects, market = [], origin } = args;
   const vLower = vendorCode.toLowerCase().trim();
 
@@ -217,6 +218,8 @@ export function buildSanitizedSupplyStudies(args: {
   }
 
   const out: SanitizedSupplyStudy[] = [];
+  const seenRefs = new Set<string>();
+  const labels = await studyLabels(allots.map(a => String(a.project_id || "")), typeof window === "undefined" ? "https://api.vmhgroupsmr.com" : "");
 
   for (const a of allots) {
     const avid = String(a.vendor_id || "").toLowerCase().trim();
@@ -234,7 +237,7 @@ export function buildSanitizedSupplyStudies(args: {
       continue;
     }
 
-    const m = mktMap.get(pid.toLowerCase());
+    const m = mktMap.get(pid.toLowerCase()) || mktMap.get((labels.get(pid) || "").toLowerCase());
     const quotaLimit = Number(a.quota_limit) > 0 ? Number(a.quota_limit) : 100;
     const completes = Math.max(0, Number(a.complete_count) || 0);
     const remaining = Math.max(0, quotaLimit - completes);
@@ -242,9 +245,12 @@ export function buildSanitizedSupplyStudies(args: {
     const loi = Number(p?.loi ?? m?.loi ?? m?.LOI) || 10;
     const ir = Number(p?.ir ?? m?.ir ?? m?.IR) || 70;
 
+    const ref = assignedRef(a) || labels.get(pid);
+    if (!ref || seenRefs.has(ref)) continue;
+    seenRefs.add(ref);
     out.push({
-      survey_id: pid,
-      survey_name: String(p?.project_name || m?.survey_name || m?.name || m?.Name || `Study #${pid}`),
+      survey_id: ref,
+      survey_name: studyTitle,
       brand: "VMH GROUP",
       cpi: vendorCpi,
       currency: "USD",
@@ -255,7 +261,7 @@ export function buildSanitizedSupplyStudies(args: {
       remaining_quota: remaining,
       country: String(p?.country || m?.country || "US"),
       status: "Live",
-      entry_link: `${origin}/#/prescreener?pid=${encodeURIComponent(pid)}&key=${encodeURIComponent(accessKey)}&uid=[RESPONDENT_ID]`,
+      entry_link: `${origin}/#/prescreener?pid=${encodeURIComponent(ref)}&key=${encodeURIComponent(accessKey)}&uid=[RESPONDENT_ID]`,
     });
   }
 

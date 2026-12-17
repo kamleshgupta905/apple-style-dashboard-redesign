@@ -1,3 +1,4 @@
+import { publicStudyId, studyTitle } from "../lib/study";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ArrowUpRight, ChevronDown, Copy, Download, ExternalLink, Link2, Pencil, Plus, RefreshCw, Share2, Trash2, Users } from "lucide-react";
@@ -39,16 +40,9 @@ function VendorAssignedSurveys() {
 
   const vendorsQuery = useQuery(async () => (await api.get<{ data: any[] }>("/vendors")).data || [], []);
   const allotmentsQuery = useQuery(async () => (await api.get<{ data: any[] }>("/vendor/allotments")).data || [], []);
-  const projectsQuery = useQuery(async () => (await api.get<{ data: Project[] }>("/manage/projects")).data || [], []);
-  const marketMetaQuery = useQuery(
-    async () => (await api.get<{ data: any[] }>("/zamplia").catch(() => ({ data: [] }))).data || [],
-    [],
-  );
-
   // Live Supabase Realtime for Vendor allotments, projects & leads
   useRealtime(["smr_projects", "smr_vendor_allotments", "smr_leads"], () => {
     allotmentsQuery.reload();
-    projectsQuery.reload();
   });
 
   const uName = (user?.username || "").toLowerCase().trim();
@@ -108,22 +102,18 @@ function VendorAssignedSurveys() {
 
   // Combine allotment info with project / marketplace metadata (strictly vendor-scoped, VMH GROUP branded)
   const rows = useMemo(() => {
-    const projs = projectsQuery.data || [];
-    const mkt = marketMetaQuery.data || [];
     const t = search.trim().toLowerCase();
 
     return myAllotments
       .map((allot: any) => {
         const pId = String(allot.project_id);
-        const p = projs.find((x) => String(x.project_id) === pId);
-        const m = mkt.find((x: any) => String(x.survey_id ?? x.SurveyId ?? x.project_id ?? x.id) === pId);
-        const name = p?.project_name || m?.survey_name || m?.name || m?.Name || `Study #${pId}`;
-        const st = allot.status || p?.status || m?.status || "Live";
+        const name = studyTitle;
+        const st = allot.status || "Live";
         const cpi = num(allot.vendor_cpi);
         const target = num(allot.quota_limit);
         const completes = num(allot.complete_count);
-        const loi = num(p?.loi ?? m?.loi ?? m?.LOI, 15);
-        const ir = num(p?.ir ?? m?.ir ?? m?.IR, 75);
+        const loi = num(allot.loi, 15);
+        const ir = num(allot.ir, 75);
         const origin = getPublicOrigin();
         const link =
           allot.entry_link ||
@@ -146,7 +136,7 @@ function VendorAssignedSurveys() {
         if (t && !s.id.toLowerCase().includes(t) && !s.name.toLowerCase().includes(t)) return false;
         return true;
       });
-  }, [myAllotments, projectsQuery.data, marketMetaQuery.data, search, status, activeVendorCode]);
+  }, [myAllotments, search, status, activeVendorCode]);
 
   const cols: Column<any>[] = [
     {
@@ -162,7 +152,7 @@ function VendorAssignedSurveys() {
     },
     {
       key: "client",
-      header: "Client",
+      header: "Brand",
       render: () => <span className="font-semibold text-accent">VMH GROUP</span>,
     },
     {
@@ -266,7 +256,7 @@ function VendorAssignedSurveys() {
         columns={cols}
         rows={rows}
         rowKey={(s) => s.id}
-        loading={allotmentsQuery.loading || projectsQuery.loading}
+        loading={allotmentsQuery.loading}
         pageSize={100}
         toolbar={
           <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
@@ -319,11 +309,11 @@ function AdminSurveys() {
   const [tnbNotice, setTnbNotice] = useState("");
   const market = useQuery(async () => {
     const [surveysRes, clientsRes] = await Promise.all([
-      api.get<{ data: any[]; tnb?: { ok: boolean; http: number; expired: number; lastEnd?: string } }>("/zamplia"),
+      api.get<{ data: any[]; supplier_view?: boolean; tnb?: { ok: boolean; http: number; expired: number; lastEnd?: string } }>("/zamplia"),
       api.get<{ data: Client[] }>("/clients").catch(() => ({ data: [] })),
     ]);
     const feed = surveysRes.tnb;
-    setTnbNotice(feed?.ok ? (feed.expired && feed.lastEnd
+    setTnbNotice(surveysRes.supplier_view ? "You’re viewing VMH study IDs. Sign in again with your staff account to see client details." : feed?.ok ? (feed.expired && feed.lastEnd
       ? (feed.expired === 1 ? "TNB sent one survey. It closed on " : feed.expired + " surveys have closed. The last one ended on ")
         + formatDate(feed.lastEnd + "T12:00:00", false) + "."
       : "") : [401, 403].includes(feed?.http || 0)
@@ -687,12 +677,13 @@ function Marketplace({
                     size="sm"
                     variant="tinted"
                     icon={<Link2 size={14} />}
-                    onClick={(e) => {
+                    onClick={async (e) => {
                       e.stopPropagation();
-                      const url = entryLink(s.id);
+                      const ref = s.publicId || await publicStudyId(s.id);
+                      const url = entryLink(ref);
                       navigator.clipboard?.writeText?.(url);
                       toast("Survey entry link copied!", "success");
-                      setActiveLink({ id: s.id, name: s.name, url });
+                      setActiveLink({ id: ref, name: studyTitle, url });
                     }}
                   >
                     Link
@@ -905,7 +896,7 @@ function Marketplace({
               variant="secondary"
               icon={<ExternalLink size={14} />}
               onClick={() => {
-                if (activeLink?.url) window.open(activeLink.url, "_blank", "noopener,noreferrer");
+                if (activeLink?.url) window.open(activeLink.url.replace("[RESPONDENT_ID]", "TEST_" + Date.now()), "_blank", "noopener,noreferrer");
               }}
             >
               Test link in new tab

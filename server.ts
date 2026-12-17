@@ -133,7 +133,7 @@ async function start() {
           SupplySurvey: {
             type: "object",
             properties: {
-              survey_id: { type: "string", example: "2141504327" },
+              survey_id: { type: "string", example: "VMH-S4A732B990DD6B376D1" },
               survey_name: { type: "string", example: "Consumer Insights Study" },
               brand: { type: "string", example: "VMH GROUP" },
               cpi: { type: "number", format: "float", example: 1.25 },
@@ -147,7 +147,7 @@ async function start() {
               status: { type: "string", example: "Live" },
               entry_link: {
                 type: "string",
-                example: `${origin}/#/prescreener?pid=2141504327&key=<32-char-access-key>&uid=[RESPONDENT_ID]`,
+                example: `${origin}/#/prescreener?pid=VMH-S4A732B990DD6B376D1&key=<32-char-access-key>&uid=[RESPONDENT_ID]`,
               },
             },
           },
@@ -264,7 +264,7 @@ async function start() {
 
       const origin = getPublicOrigin(req);
       const { allots, projects } = await loadMergedSupplyTables();
-      const surveys = buildSanitizedSupplyStudies({
+      const surveys = await buildSanitizedSupplyStudies({
         vendorCode: vendor.vendor_code,
         accessKey: vendor.access_key,
         allots,
@@ -320,7 +320,7 @@ async function start() {
 
       const origin = getPublicOrigin(req);
       const { allots, projects } = await loadMergedSupplyTables();
-      const surveys = buildSanitizedSupplyStudies({
+      const surveys = await buildSanitizedSupplyStudies({
         vendorCode: vendor.vendor_code,
         accessKey: vendor.access_key,
         allots,

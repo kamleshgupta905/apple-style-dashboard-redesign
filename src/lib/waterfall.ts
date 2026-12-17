@@ -1,3 +1,4 @@
+import { marketRef, studyTitle } from "./study";
 import { supabase } from "./supabase";
 import { api } from "./api";
 import { emitRealtimeEvent } from "./useRealtime";
@@ -86,7 +87,7 @@ export async function getStudyClientConfig(pid: string): Promise<{
   secretKey: string;
 }> {
   const defaults = { securityEnabled: true, loi: 10, hashAlgorithm: "none", secretKey: "" };
-  if (!pid) return defaults;
+  if (!pid || marketRef(pid)) return defaults;
 
   try {
     let { data: proj } = await supabase
@@ -550,71 +551,66 @@ export async function recordStudyClickAndCheckAutoPause(
   let isLive = true;
 
   try {
-    // 1. Fetch current study state from smr_projects, fallback to merged Gateway projects
-    const { data: proj } = await supabase
-      .from("smr_projects")
-      .select("id, project_id, project_name, status, total_clicks, total_completes, auto_pause_clicks, live_url")
-      .eq("project_id", pid)
-      .maybeSingle();
-
-    if (proj) {
-      resolvedProjectName = proj.project_name || pid;
-      resolvedLiveUrl = proj.live_url || undefined;
-      currentClicks = num(proj.total_clicks, 0) + 1;
-      const currentCompletes = num(proj.total_completes, 0);
-      autoPauseLimit = num(proj.auto_pause_clicks, 50);
-
-      shouldAutoPause =
-        autoPauseLimit > 0 &&
-        currentClicks >= autoPauseLimit &&
-        currentCompletes === 0 &&
-        proj.status === "Live";
-
-      isLive = !shouldAutoPause && (!proj.status || ["live", "active"].includes(String(proj.status).toLowerCase()));
-
-      // 2. Update smr_projects with latest clicks & auto-pause status if triggered
-      if (shouldAutoPause) {
-        console.warn(`[Auto-Pause Triggered] Study #${pid} reached ${currentClicks} clicks with 0 completes (limit: ${autoPauseLimit}). Auto-pausing study.`);
-        await supabase
-          .from("smr_projects")
-          .update({
-            status: "Pause",
-            total_clicks: currentClicks,
-            updated_at: new Date().toISOString(),
-          })
-          .eq("project_id", pid);
-      } else {
-        await supabase
-          .from("smr_projects")
-          .update({
-            total_clicks: currentClicks,
-            updated_at: new Date().toISOString(),
-          })
-          .eq("project_id", pid);
-      }
-      emitRealtimeEvent("smr_projects", { eventType: "UPDATE" });
+    if (marketRef(pid)) {
+      resolvedProjectName = studyTitle;
+      resolvedLiveUrl = "/api/index.php?route=survey/launch";
     } else {
-      try {
-        const prjRes = await api.get<{ data: any[] }>("/manage/projects");
-        const gwMatch = (prjRes.data || []).find((p: any) => String(p.project_id || "").toLowerCase() === pid.toLowerCase());
-        if (gwMatch) {
-          resolvedProjectName = gwMatch.project_name || gwMatch.survey_name || pid;
-          resolvedLiveUrl = gwMatch.live_url || gwMatch.liveUrl || undefined;
-          currentClicks = num(gwMatch.total_clicks, 0) + 1;
-          autoPauseLimit = num(gwMatch.auto_pause_clicks, 50);
-          isLive = !gwMatch.status || ["live", "active"].includes(String(gwMatch.status).toLowerCase());
+      // 1. Fetch current study state from smr_projects, fallback to merged Gateway projects
+      const { data: proj } = await supabase
+        .from("smr_projects")
+        .select("id, project_id, project_name, status, total_clicks, total_completes, auto_pause_clicks, live_url")
+        .eq("project_id", pid)
+        .maybeSingle();
+
+      if (proj) {
+        resolvedProjectName = proj.project_name || pid;
+        resolvedLiveUrl = proj.live_url || undefined;
+        currentClicks = num(proj.total_clicks, 0) + 1;
+        const currentCompletes = num(proj.total_completes, 0);
+        autoPauseLimit = num(proj.auto_pause_clicks, 50);
+
+        shouldAutoPause =
+          autoPauseLimit > 0 &&
+          currentClicks >= autoPauseLimit &&
+          currentCompletes === 0 &&
+          proj.status === "Live";
+
+        isLive = !shouldAutoPause && (!proj.status || ["live", "active"].includes(String(proj.status).toLowerCase()));
+
+        // 2. Update smr_projects with latest clicks & auto-pause status if triggered
+        if (shouldAutoPause) {
+          console.warn(`[Auto-Pause Triggered] Study #${pid} reached ${currentClicks} clicks with 0 completes (limit: ${autoPauseLimit}). Auto-pausing study.`);
+          await supabase
+            .from("smr_projects")
+            .update({
+              status: "Pause",
+              total_clicks: currentClicks,
+              updated_at: new Date().toISOString(),
+            })
+            .eq("project_id", pid);
         } else {
-          const mktRes = await api.get<{ data: any[] }>("/zamplia").catch(() => ({ data: [] as any[] }));
-          const mktMatch = (mktRes.data || []).find(
-            (s: any) => String(s.survey_id ?? s.SurveyId ?? s.project_id ?? s.id ?? "").toLowerCase() === pid.toLowerCase(),
-          );
-          if (mktMatch) {
-            resolvedProjectName = mktMatch.survey_name || mktMatch.name || pid;
-            resolvedLiveUrl = mktMatch.live_url || mktMatch.SurveyUrl || mktMatch.url || undefined;
-            isLive = !mktMatch.status || ["live", "active"].includes(String(mktMatch.status).toLowerCase());
-          }
+          await supabase
+            .from("smr_projects")
+            .update({
+              total_clicks: currentClicks,
+              updated_at: new Date().toISOString(),
+            })
+            .eq("project_id", pid);
         }
-      } catch {}
+        emitRealtimeEvent("smr_projects", { eventType: "UPDATE" });
+      } else {
+        try {
+          const prjRes = await api.get<{ data: any[] }>("/manage/projects");
+          const gwMatch = (prjRes.data || []).find((p: any) => String(p.project_id || "").toLowerCase() === pid.toLowerCase());
+          if (gwMatch) {
+            resolvedProjectName = gwMatch.project_name || gwMatch.survey_name || pid;
+            resolvedLiveUrl = gwMatch.live_url || gwMatch.liveUrl || undefined;
+            currentClicks = num(gwMatch.total_clicks, 0) + 1;
+            autoPauseLimit = num(gwMatch.auto_pause_clicks, 50);
+            isLive = !gwMatch.status || ["live", "active"].includes(String(gwMatch.status).toLowerCase());
+          }
+        } catch {}
+      }
     }
 
     // 3. Always record click in smr_leads for live Traffic Leads Stream, Vendors, Surveys & Reports
@@ -695,12 +691,12 @@ export async function recordStudyComplete(pid: string, vid: string, uid: string)
 
     // 2. Increment complete_count in smr_vendor_allotments if vid is present (case-insensitive)
     if (vid) {
-      const { data: allot } = await supabase
-        .from("smr_vendor_allotments")
+      const query = supabase.from("smr_vendor_allotments")
         .select("id, complete_count")
-        .ilike("vendor_id", vid)
-        .eq("project_id", pid)
-        .maybeSingle();
+        .ilike("vendor_id", vid);
+      const { data: allot } = await (marketRef(pid)
+        ? query.or(`project_id.eq.${pid},entry_link.like.*/project/${pid}?*`)
+        : query.eq("project_id", pid)).maybeSingle();
 
       if (allot) {
         const newAllotComp = num(allot.complete_count, 0) + 1;
