@@ -336,7 +336,12 @@ function AdminSurveys() {
         .filter(Boolean),
     );
 
-    const normalized = rawSurveys.map(normalizeSurvey);
+    const clientIds = new Map(clientList.map(c => [c.client_name?.trim().toLowerCase(), c.id]));
+    const normalized = rawSurveys.map(row => {
+      const study = normalizeSurvey(row);
+      study.clientId ??= clientIds.get(study.client.trim().toLowerCase());
+      return study;
+    });
 
     return normalized.filter((s) => {
       const cName = (s.client || "").toLowerCase().trim();
@@ -595,7 +600,7 @@ function Marketplace({
       (s) =>
         (client === "all" || s.client === client) &&
         (status === "all" || s.status === status) &&
-        (!t || [s.id, s.publicId, s.name, s.client].some(value => value?.toLowerCase().includes(t))),
+        (!t || [s.id, s.publicId, s.name, s.client, String(s.clientId ?? "")].some(value => value?.toLowerCase().includes(t))),
     );
     const sorters: Record<string, (a: NSurvey, b: NSurvey) => number> = {
       newest: (a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""),
@@ -628,6 +633,7 @@ function Marketplace({
       render: (s) => (
         <span className={cn("text-ink-2", isVendor && "font-semibold text-accent")}>
           {isVendor ? "VMH GROUP" : s.client}
+          {!isVendor && s.clientId != null && <span className="block font-mono text-[12px] text-ink-3">Client ID {s.clientId}</span>}
         </span>
       ),
     },
@@ -790,8 +796,8 @@ function Marketplace({
                 onClick={() =>
                   exportCSV(
                     "marketplace-surveys",
-                    ["Survey ID", "Name", "Client", "CPI", "LOI", "IR", "Target", "Status"],
-                    rows.map((s) => [s.id, s.name, s.client, s.cpi, s.loi, s.ir, s.target, s.status]),
+                    ["Survey ID", "Name", "Client", "CPI", "LOI", "IR", "Target", "Status", "Client ID"],
+                    rows.map((s) => [s.id, s.name, s.client, s.cpi, s.loi, s.ir, s.target, s.status, s.clientId ?? ""]),
                   )
                 }
               >
@@ -937,6 +943,7 @@ function SurveyDrawer({ survey, onClose, onAssign }: { survey: NSurvey | null; o
   const rows: [string, string | number][] = s
     ? [
         ["Client", isVendor ? "VMH GROUP" : s.client],
+        ...(!isVendor && s.clientId != null ? [["Client ID", s.clientId] as [string, number]] : []),
         ["VMH study ID", s.publicId || s.id],
         [isVendor ? "Payout Rate" : "Client CPI", money(s.cpi)],
         ["Length of interview", `${s.loi} min`],
@@ -1044,7 +1051,7 @@ function MyStudies({ q, onNew }: { q: ReturnType<typeof useQuery<Project[]>>; on
 
   const rows = useMemo(() => {
     const t = search.toLowerCase();
-    return (q.data || []).filter((p) => !t || p.project_name.toLowerCase().includes(t) || p.project_id.toLowerCase().includes(t));
+    return (q.data || []).filter((p) => !t || [p.project_name, p.project_id, p.client_name, p.client_id].some(value => String(value ?? "").toLowerCase().includes(t)));
   }, [q.data, search]);
 
   if (q.error && !q.data) return <ErrorState message={q.error} onRetry={q.reset} />;
@@ -1053,6 +1060,7 @@ function MyStudies({ q, onNew }: { q: ReturnType<typeof useQuery<Project[]>>; on
     id: p.project_id,
     name: p.project_name,
     client: p.client_name,
+    clientId: p.client_id,
     cpi: num(p.cpi),
     loi: num(p.loi),
     ir: num(p.ir),
@@ -1095,6 +1103,7 @@ function MyStudies({ q, onNew }: { q: ReturnType<typeof useQuery<Project[]>>; on
       render: (p) => (
         <span className={cn("text-ink-2", isVendor && "font-semibold text-accent")}>
           {isVendor ? "VMH GROUP" : (p.client_name || "Direct")}
+          {!isVendor && p.client_id != null && <span className="block font-mono text-[12px] text-ink-3">Client ID {p.client_id}</span>}
         </span>
       ),
     },
@@ -1461,6 +1470,12 @@ function StudyDetailDrawer({
                 {isVendor ? "VMH GROUP" : (study.client_name || "Direct")}
               </span>
             </div>
+            {!isVendor && study.client_id != null && (
+              <div className="flex items-center justify-between">
+                <span className="text-ink-3">Client ID</span>
+                <span className="font-mono">{study.client_id}</span>
+              </div>
+            )}
             <div className="flex items-center justify-between">
               <span className="text-ink-3">Status</span>
               <StatusBadge status={study.status} />

@@ -10,6 +10,9 @@ function checkRouting(bool $ok, string $case): void {
 checkRouting(vmhStaffRole(['role_id' => 2, 'role_name' => 'Manager', 'is_active' => 'Y']), 'Manager view');
 checkRouting(vmhStaffRole(['role_id' => 1, 'role_name' => 'Admin']), 'Administrator view');
 checkRouting(vmhStaffRole(['role_id' => 4, 'role_name' => 'Super Admin']), 'Super Admin view');
+checkRouting(vmhStaffRole(['role_id' => 1, 'role_name' => 'Developer']), 'Developer view');
+checkRouting(vmhStaffRole(['role_id' => 5, 'role_name' => 'Employee']), 'Non-vendor employee view');
+checkRouting(vmhStaffRole(['role_id' => 6, 'role_name' => 'Vendor Manager']), 'Staff managing vendors');
 foreach ([['role_id' => 3], ['role_id' => 8], ['role_id' => 2, 'role_name' => 'Vendor'],
           ['role_id' => 1, 'is_active' => 'N'], ['role_id' => 2, 'status' => 'inactive'], []] as $account) {
     checkRouting(!vmhStaffRole($account), 'Vendor, inactive or unknown account must not get staff inventory');

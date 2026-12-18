@@ -192,7 +192,7 @@ export async function login(username: string, password: string) {
         vendor_id: user.vendor_id || user.vendor_code || user.supplier_id || null,
         vendor_code: user.vendor_code || user.vendor_id || user.supplier_id || null,
         supplier_id: user.supplier_id || user.vendor_code || user.vendor_id || null,
-        role_name: user.role_name === "Employee" ? "Vendor" : (user.role_name || (user.role_id === 1 ? "Admin" : user.role_id === 2 ? "Manager" : "Vendor")),
+        role_name: isVendorAccount(user) ? "Vendor" : (user.role_name || (user.role_id === 1 ? "Admin" : user.role_id === 2 ? "Manager" : "Member")),
         role_id: user.role_id || 3,
         permissions: Array.isArray(user.menu_permissions) ? user.menu_permissions : [],
         menu_permissions: Array.isArray(user.menu_permissions) ? user.menu_permissions : [],
@@ -273,7 +273,7 @@ async function fetchMergedProjects(params?: Params): Promise<{ rows: any[]; supa
 }
 
 export function isVendorAccount(user: AuthUser | null | undefined) {
-  return [3, 8].includes(Number(user?.role_id)) || /vendor|supplier|employee/i.test(user?.role_name || "");
+  return [3, 8].includes(Number(user?.role_id)) || /^(vendor|supplier)$/i.test(user?.role_name?.trim() || "");
 }
 
 function vendorSession() {
