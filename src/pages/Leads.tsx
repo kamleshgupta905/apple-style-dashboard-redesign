@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Download, Pause, Play } from "lucide-react";
-import { api, isCompleteSt, isOverquotaSt, isSecuritySt, isTerminateSt, type Lead } from "../lib/api";
+import { api, isVendorAccount, isCompleteSt, isOverquotaSt, isSecuritySt, isTerminateSt, type Lead } from "../lib/api";
 import { useQuery } from "../lib/useQuery";
 import { exportCSV, formatDate, num, timeAgo } from "../lib/utils";
 import { useRealtime } from "../lib/useRealtime";
@@ -33,7 +33,7 @@ interface Summary {
 
 export function Leads() {
   const { can, user } = usePermissions();
-  const isVendor = user?.role_id === 3 || user?.role_name === "Vendor" || user?.role_name?.toLowerCase().includes("vendor");
+  const isVendor = isVendorAccount(user);
   const [live, setLive] = useState(true);
 
   const vendorsQuery = useQuery(async () => (await api.get<{ data: any[] }>("/vendors")).data || [], []);
@@ -126,7 +126,7 @@ export function Leads() {
       (l) =>
         (status === "all" || l.status === status) &&
         (isVendor || vendor === "all" || l.vendor_code === vendor) &&
-        (!t || [l.uid, l.ip_address, l.project_id, l.project_name, l.country].some((x) => (x || "").toLowerCase().includes(t))),
+        (!t || [l.uid, l.ip_address, l.project_id, l.project_name, l.country, isVendor ? "" : l.client_name].some((x) => (x || "").toLowerCase().includes(t))),
     );
   }, [filteredLeads, search, status, vendor, isVendor]);
 
@@ -141,7 +141,7 @@ export function Leads() {
         </div>
       ) },
     { key: "uid", header: "Respondent", primary: true, render: (l) => <span className="font-mono text-[13px] font-semibold">{l.uid}</span> },
-    { key: "project_name", header: "Study", render: (l) => <span className="block max-w-[200px] truncate">{l.project_name}</span> },
+    { key: "project_name", header: "Study", render: (l) => <span className="block max-w-[200px] truncate">{!isVendor && l.client_name ? `${l.client_name} · #${l.project_id} · ` : ""}{l.project_name}</span> },
     ...(!isVendor
       ? [{ key: "vendor_code", header: "Vendor", render: (l: Lead) => <span className="font-mono text-[12.5px]">{l.vendor_code}</span> }]
       : []),

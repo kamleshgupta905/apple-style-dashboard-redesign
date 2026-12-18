@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { ArrowUpRight, CircleDollarSign, Copy, ExternalLink, MousePointerClick, Radio, RefreshCw, Target, TrendingUp } from "lucide-react";
-import { api, type Lead } from "../lib/api";
+import { api, isVendorAccount, type Lead } from "../lib/api";
 import { useQuery } from "../lib/useQuery";
 import { useRealtime } from "../lib/useRealtime";
 import { compact, money, num, timeAgo } from "../lib/utils";
@@ -27,7 +27,7 @@ interface Unified {
 export function Dashboard({ userName }: { userName: string }) {
   const { can, user } = usePermissions();
   const { toast } = useFeedback();
-  const isVendor = user?.role_id === 3 || user?.role_name === "Vendor" || user?.role_name?.toLowerCase().includes("vendor");
+  const isVendor = isVendorAccount(user);
 
   const vendorsQuery = useQuery(async () => (await api.get<{ data: any[] }>("/vendors")).data || [], []);
   const allotmentsQuery = useQuery(async () => (await api.get<{ data: any[] }>("/vendor/allotments")).data || [], []);
@@ -355,7 +355,7 @@ export function Dashboard({ userName }: { userName: string }) {
                         <Radio size={16} />
                       </span>
                       <div className="min-w-0 flex-1">
-                        <p className="truncate text-[14px] font-medium text-ink">{l.project_name}</p>
+                        <p className="truncate text-[14px] font-medium text-ink">{!isVendor && l.client_name ? `${l.client_name} · #${l.project_id} · ` : ""}{l.project_name}</p>
                         <p className="truncate text-[12px] text-ink-3">
                           {isVendor ? `${l.country} · ${timeAgo(l.created_at)}` : `${l.vendor_name || l.vendor_code} · ${l.country} · ${timeAgo(l.created_at)}`}
                         </p>

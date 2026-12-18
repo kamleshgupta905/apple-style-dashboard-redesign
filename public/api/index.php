@@ -498,6 +498,8 @@ if (str_contains($normalizedRoute, 'vendor/auth')) {
 
 
 // -------------------------------------------------------------
+const VMH_DATA_API = 'https://ggpuufujpameiielimpw.supabase.co/rest/v1/';
+const VMH_DATA_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImdncHV1ZnVqcGFtZWlpZWxpbXB3Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTk2MDUwODcsImV4cCI6MjA3NTE4MTA4N30.qE34BAEDls62iYqQTWzegL7dVsOkoBdzZ94HhQHd1TM';
 require_once __DIR__ . '/tnb.php';
 require_once __DIR__ . '/study-routing.php';
 
@@ -1261,10 +1263,15 @@ if ($normalizedRoute === 'auth/login' || $normalizedRoute === 'login') {
     // NOTE (Phase 1): the old 'Fallback Master Admin' backdoor was removed.
     // Admin access now requires a real row in `users` with a valid password.
 
+    $secondary = null;
+    if (!$authenticatedUser || $legacyFallback) {
+        $secondary = vmhSecondaryStaff($inputUser, $inputPass);
+        if ($secondary) $authenticatedUser = $secondary;
+    }
     if ($authenticatedUser) {
         require_once __DIR__ . '/compliance.php';
-        complianceLogin($recordUser);
-        if ($db) {
+        complianceLogin($recordUser, $secondary ? (int)$secondary['id'] : 0);
+        if ($db && !$secondary) {
             logActivity($db, 'users', $authenticatedUser['id'], 'User Login Successful', ['username' => $authenticatedUser['username']], $authenticatedUser['id']);
         }
         echo json_encode([
@@ -1733,7 +1740,8 @@ if ($normalizedRoute === 'reports/vendor-details') {
         $studiesStmt->execute([':vname' => $vFilterName, ':vid' => $vFilterId]);
         $rawStudies = $studiesStmt->fetchAll();
 
-        $studies = array_map(function($s) use ($vFilterId) {
+        $staffView = vmhStaffInventory();
+        $studies = array_map(function($s) use ($vFilterId, $staffView) {
             $quota = (int)($s['quota_limit'] ?? 0);
             $completes = (int)($s['complete_count'] ?? 0);
             $clicks = (int)($s['clicks_count'] ?? 0);
@@ -1748,10 +1756,10 @@ if ($normalizedRoute === 'reports/vendor-details') {
 
             return [
                 'assignment_id' => (int)$s['assignment_id'],
-                'project_primary_id' => $ref,
-                'project_code' => $ref,
-                'project_name' => 'VMH Research Study',
-                'client_name' => 'VMH GROUP',
+                'project_primary_id' => $staffView ? $s['project_primary_id'] : $ref,
+                'project_code' => $staffView ? $s['project_code'] : $ref,
+                'project_name' => $staffView ? $s['project_name'] : 'VMH Research Study',
+                'client_name' => $staffView ? $s['client_name'] : 'VMH GROUP',
                 'cpi' => $cpi,
                 'commission_type' => $s['commission_type'] ?: 'fixed',
                 'cpi_percentage' => (float)$s['cpi_percentage'],
@@ -2837,8 +2845,8 @@ function getActiveClientsForMarketplace(bool $forceRefresh = false): array {
         $supaRows = json_decode((string)file_get_contents($supaCache), true);
     }
     if (!is_array($supaRows)) {
-        $supaUrl = 'https://ggpuufujpameiielimpw.supabase.co/rest/v1/smr_clients?select=*';
-        $supaAnon = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImdncHV1ZnVqcGFtZWlpZWxpbXB3Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTk2MDUwODcsImV4cCI6MjA3NTE4MTA4N30.qE34BAEDls62iYqQTWzegL7dVsOkoBdzZ94HhQHd1TM';
+        $supaUrl = VMH_DATA_API . 'smr_clients?select=*';
+        $supaAnon = VMH_DATA_KEY;
         $ch = curl_init();
         curl_setopt($ch, CURLOPT_URL, $supaUrl);
         curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
@@ -3713,6 +3721,7 @@ if ($normalizedRoute === 'vendor/bulk-assign' || $normalizedRoute === 'manage/ve
         $rs = !empty($vl['screenout']) ? $vl['screenout'] : "{$origin}/survey/callback?status=40&vid={$vendorId}&hash=[HASH]&uid=[UID]";
 
         $assignedResults = [];
+        $staffView = vmhStaffInventory();
 
         foreach ($surveyIds as $sid) {
             $sid = trim((string)$sid);
@@ -3772,9 +3781,10 @@ if ($normalizedRoute === 'vendor/bulk-assign' || $normalizedRoute === 'manage/ve
 
             $assignedResults[] = [
                 'assignment_id' => $assignmentId,
-                'project_id' => $ref,
-                'project_name' => 'VMH Research Study',
-                'client_cpi' => $clientCpi,
+                'project_id' => $staffView ? $projCode : $ref,
+                'project_name' => $staffView ? $projName : 'VMH Research Study',
+                'vmh_id' => $ref,
+                'client_cpi' => $staffView ? $clientCpi : null,
                 'vendor_cpi' => $finalCpi,
                 'quota_limit' => $quotaLimit,
                 'entry_link' => $entryLink

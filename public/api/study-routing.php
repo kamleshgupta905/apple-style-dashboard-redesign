@@ -18,6 +18,8 @@ function vmhRouteIndex(array $studies): array {
         $ref = $study['vmh_id'];
         $byId[$ref] = [
             'id' => $id, 'ref' => $ref, 'source' => $study['_route_source'],
+            'name' => $study['survey_name'] ?? $study['Name'] ?? $study['name'] ?? '',
+            'client' => $study['client_name'] ?? $study['client'] ?? '',
             'loi' => $study['loi'] ?? $study['Loi'] ?? null,
             'ir' => $study['ir'] ?? $study['Ir'] ?? null,
             'status' => strtolower(trim((string)($study['status'] ?? 'live'))),
@@ -85,6 +87,21 @@ function vmhUnavailable(): never {
     exit;
 }
 
+if ($normalizedRoute === 'survey/staff-studies' && $method === 'POST') {
+    header('Cache-Control: private, no-store');
+    $details = [];
+    if (vmhStaffInventory() && is_array($body['ids'] ?? null)) {
+        foreach (array_slice($body['ids'], 0, 500) as $id) {
+            if (!is_string($id) || strlen($id) > 128) continue;
+            $row = vmhRoute($id);
+            if (!$row || empty($row['client'])) continue;
+            $details[$id] = ['project_id' => $row['id'], 'project_name' => $row['name'], 'client_name' => $row['client']];
+        }
+    }
+    echo json_encode(['data' => (object)$details]);
+    exit;
+}
+
 if ($normalizedRoute === 'survey/labels' && $method === 'POST') {
     $ids = $body['ids'] ?? [];
     $refs = $meta = [];
@@ -117,6 +134,47 @@ if ($normalizedRoute === 'survey/launch') {
     exit;
 }
 
+// Verify the existing secondary staff login at the gateway too. Its inventory
+// session is separate from the MySQL-only document permissions.
+function vmhStaffRole(array $row): bool {
+    $role = (int)($row['role_id'] ?? 0);
+    $name = strtolower(trim((string)($row['role_name'] ?? '')));
+    if (!$role || in_array($role, [3, 8], true) || preg_match('/vendor|supplier|employee/', $name)) return false;
+    if (isset($row['is_active']) && !in_array(strtolower((string)$row['is_active']), ['1', 'true', 'y', 'active'], true)) return false;
+    if (isset($row['status']) && !in_array(strtolower((string)$row['status']), ['1', 'true', 'y', 'active'], true)) return false;
+    return true;
+}
+
+function vmhSecondaryStaff(string $username, string $password): ?array {
+    if ($username === '' || $password === '' || !function_exists('curl_init')) return null;
+    $params = [
+        'select' => 'id,username,name,email,role_id,role_name,is_active,status,menu_permissions,granular_permissions,password',
+        'username' => 'ilike.' . str_replace(['\\', '%', '_', '*'], ['\\\\', '\\%', '\\_', '\\*'], $username),
+        'limit' => '2',
+    ];
+    $ch = curl_init(VMH_DATA_API . 'smr_users?' . http_build_query($params, '', '&', PHP_QUERY_RFC3986));
+    curl_setopt_array($ch, [
+        CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 5, CURLOPT_CONNECTTIMEOUT => 3,
+        CURLOPT_IPRESOLVE => CURL_IPRESOLVE_V4, CURLOPT_HTTPHEADER => [
+            'apikey: ' . VMH_DATA_KEY, 'Authorization: Bearer ' . VMH_DATA_KEY, 'Accept: application/json'
+        ]
+    ]);
+    $response = curl_exec($ch);
+    $status = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    curl_close($ch);
+    if ($status !== 200 || !$response) return null;
+    $rows = json_decode($response, true);
+    if (!is_array($rows) || count($rows) !== 1 || !isset($rows[0]['password'])) return null;
+    $user = $rows[0];
+    if (strcasecmp((string)$user['username'], $username) !== 0 || !vmhStaffRole($user)) return null;
+    $stored = (string)$user['password'];
+    unset($user['password']);
+    $valid = password_get_info($stored)['algo'] ? password_verify($password, $stored) : hash_equals($stored, $password);
+    if (!$valid) return null;
+    $user['permissions'] = $user['menu_permissions'] ?? [];
+    return $user;
+}
+
 // The SPA and the supplier feed share this gateway. Only a logged-in staff
 // session can receive raw marketplace rows, even when a partner opens the API.
 function vmhStaffInventory(): bool {
@@ -126,14 +184,17 @@ function vmhStaffInventory(): bool {
     require_once __DIR__ . '/compliance.php';
     if (!complianceSession()) return false;
     $uid = (int)($_SESSION['uid'] ?? 0);
+    $secondary = (int)($_SESSION['inventory_staff'] ?? 0);
     $valid = ($_SESSION['until'] ?? 0) > time();
     session_write_close();
-    if (!$valid || !$uid) return false;
+    if (!$valid) return false;
+    if ($secondary > 0) return true;
+    if (!$uid) return false;
     try {
-        $stmt = getDbConnection()->prepare("SELECT role_id FROM users WHERE id = ? AND (is_active = 'Y' OR is_active IS NULL)");
+        $stmt = getDbConnection()->prepare("SELECT u.role_id, r.role AS role_name FROM users u LEFT JOIN roles r ON r.id = u.role_id WHERE u.id = ? AND (u.is_active = 'Y' OR u.is_active IS NULL)");
         $stmt->execute([$uid]);
-        $role = (int)$stmt->fetchColumn();
-        return $role > 0 && !in_array($role, [3, 8], true);
+        $staff = $stmt->fetch(PDO::FETCH_ASSOC);
+        return $staff && vmhStaffRole($staff);
     } catch (Throwable $e) {
         return false;
     }

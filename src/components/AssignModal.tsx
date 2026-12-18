@@ -11,6 +11,7 @@ import { cn } from "../utils/cn";
 export interface GeneratedLink {
   surveyId: string;
   surveyName: string;
+  clientStudy: string;
   vendorCode: string;
   vendorName: string;
   link: string;
@@ -150,6 +151,7 @@ export function AssignModal({
             return {
               surveyId: ref,
               surveyName: studyTitle,
+              clientStudy: `${s.client} · #${s.id} · ${s.name}`,
               vendorCode: vCode,
               vendorName: vName,
               link,
@@ -253,6 +255,9 @@ export function AssignModal({
                 <div className="mb-2 flex items-start justify-between gap-3">
                   <div className="min-w-0">
                     <p className="truncate text-[13px] font-semibold text-ink">
+                      {l.clientStudy}
+                    </p>
+                    <p className="truncate text-[12px] text-ink-2">
                       #{l.surveyId} <span className="font-normal text-ink-3">· {l.surveyName}</span>
                     </p>
                     <p className="text-[12px] font-medium text-accent">

@@ -213,7 +213,7 @@ export async function refreshCurrentUser(): Promise<AuthUser | null> {
   const cur = auth.user();
   if (!cur) return null;
   try {
-    let query = supabase.from("smr_users").select("*");
+    let query = supabase.from("smr_users").select("id, name, username, email, vendor_id, vendor_code, supplier_id, role_name, role_id, menu_permissions, granular_permissions");
     if (cur.username) {
       query = query.ilike("username", cur.username.trim());
     } else if (cur.id) {
@@ -272,9 +272,12 @@ async function fetchMergedProjects(params?: Params): Promise<{ rows: any[]; supa
   return { rows: Array.from(mergedMap.values()), supaOk: !supaRes.error };
 }
 
+export function isVendorAccount(user: AuthUser | null | undefined) {
+  return [3, 8].includes(Number(user?.role_id)) || /vendor|supplier|employee/i.test(user?.role_name || "");
+}
+
 function vendorSession() {
-  const user = auth.user();
-  return user?.role_id === 3 || user?.role_id === 8 || /vendor/i.test(user?.role_name || "");
+  return isVendorAccount(auth.user());
 }
 
 async function fetchMergedAllotments(): Promise<{ rows: any[]; supaOk: boolean }> {
@@ -376,7 +379,8 @@ async function fetchMergedLeads(limit = 500): Promise<{ rows: any[]; supaOk: boo
     .sort((a, b) => Date.parse(b.created_at || "") - Date.parse(a.created_at || ""))
     .slice(0, limit);
 
-  return { rows: vendorSession() ? await vendorRows(rows) : rows, supaOk: !supaRes.error };
+  if (vendorSession()) return { rows: await vendorRows(rows), supaOk: !supaRes.error };
+  return { rows, supaOk: !supaRes.error };
 }
 
 export const api = {
@@ -489,6 +493,14 @@ export const api = {
       if (path === "/leads" || path === "/traffic/leads") {
         const limit = Number(params?.limit) || 500;
         const { rows: normalized, supaOk } = await fetchMergedLeads(limit);
+        if (!vendorSession() && normalized.length) {
+          const ids = [...new Set(normalized.map(l => String(l.project_id || "")).filter(Boolean))];
+          const details = await request<{data: Record<string, Partial<Lead>>}>("POST", "/survey/staff-studies", { body: { ids } }).catch(() => null);
+          for (const lead of normalized) {
+            const study = details?.data?.[lead.project_id];
+            if (study?.client_name) Object.assign(lead, study);
+          }
+        }
         if (normalized.length > 0 || supaOk) {
           const total = normalized.length;
           const complete = normalized.filter((l) => isCompleteSt(l.status)).length;
@@ -778,8 +790,12 @@ export const api = {
         const mktRows = Array.isArray(mktRes?.data) ? mktRes!.data : [];
 
         const reportIds = new Map<string, string>();
+        const clientStudies = new Map<string, any>();
         for (const row of mktRows) {
-          if (row.vmh_id && row.survey_id) reportIds.set(row.vmh_id, String(row.survey_id));
+          if (row.vmh_id && row.survey_id) {
+            reportIds.set(row.vmh_id, String(row.survey_id));
+            clientStudies.set(row.vmh_id, row);
+          }
         }
         for (const allot of allotsRaw) {
           const id = assignedRef(allot);
@@ -799,6 +815,8 @@ export const api = {
           .map((l: any) => ({
             ...l,
             project_id: reportIds.get(l.project_id) || l.project_id,
+            project_name: clientStudies.get(l.project_id)?.survey_name || l.project_name,
+            client_name: clientStudies.get(l.project_id)?.client_name || l.client_name,
             vendor_code: l.vendor_code || l.vendor || l.vendor_id || "Direct",
             vendor_name: l.vendor_name || l.vendor_code || l.vendor || "Direct",
             ip_address: l.ip_address || l.ip || "—",
@@ -1911,6 +1929,7 @@ export interface Client {
 
 export interface Lead {
   id: number;
+  client_name?: string;
   project_id: string;
   project_name: string;
   vendor_code: string;

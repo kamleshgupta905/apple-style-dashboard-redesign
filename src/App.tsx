@@ -1,6 +1,6 @@
 import { Component, type ReactNode, useCallback, useEffect, useState } from "react";
 import { Lock } from "lucide-react";
-import { auth, refreshCurrentUser, type AuthUser } from "./lib/api";
+import { auth, isVendorAccount, refreshCurrentUser, type AuthUser } from "./lib/api";
 import { FeedbackProvider } from "./components/feedback";
 import { NAV, Shell } from "./components/Shell";
 import { Button } from "./components/ui";
@@ -276,7 +276,7 @@ export default function App() {
   const page = () => {
     if (!user) return null;
 
-    const isVendorUser = user.role_id === 3 || user.role_name === "Vendor" || user.role_name?.toLowerCase().includes("vendor");
+    const isVendorUser = isVendorAccount(user);
     const vendorBlockedRoutes = new Set(["bids", "clients", "vendors", "security", "users", "team", "reference"]);
 
     // Check module permission for the route

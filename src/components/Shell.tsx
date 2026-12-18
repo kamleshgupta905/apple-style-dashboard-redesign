@@ -1,3 +1,4 @@
+import { isVendorAccount } from "../lib/api";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   BadgeDollarSign,
@@ -109,7 +110,7 @@ function canSeeNavItem(id: string, canModule: (p: number) => boolean, isVendor: 
 function NavList({ route, onNavigate }: { route: string; onNavigate: (id: string) => void }) {
   const { canModule, user } = usePermissions();
   const hiddenIds = useHiddenNavItems();
-  const isVendor = !!(user?.role_id === 3 || user?.role_name === "Vendor" || user?.role_name?.toLowerCase().includes("vendor"));
+  const isVendor = isVendorAccount(user);
 
   const visibleNav = useMemo(() => {
     const hiddenSet = new Set(hiddenIds);
@@ -157,7 +158,7 @@ function NavList({ route, onNavigate }: { route: string; onNavigate: (id: string
 function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { canModule, user } = usePermissions();
   const hiddenIds = useHiddenNavItems();
-  const isVendor = !!(user?.role_id === 3 || user?.role_name === "Vendor" || user?.role_name?.toLowerCase().includes("vendor"));
+  const isVendor = isVendorAccount(user);
   const visibleNav = useMemo(() => {
     const hiddenSet = new Set(hiddenIds);
     return NAV.filter((n) => canSeeNavItem(n.id, canModule, isVendor, hiddenSet));
@@ -285,7 +286,7 @@ export function Shell({
 
   const { canModule } = usePermissions();
   const hiddenIds = useHiddenNavItems();
-  const isVendor = !!(user?.role_id === 3 || user?.role_name === "Vendor" || user?.role_name?.toLowerCase().includes("vendor"));
+  const isVendor = isVendorAccount(user);
   const tabs = useMemo(() => {
     const hiddenSet = new Set(hiddenIds);
     const list = ["dashboard", "surveys", "leads", "payments"].filter((id) =>

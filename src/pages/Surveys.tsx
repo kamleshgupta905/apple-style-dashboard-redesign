@@ -2,7 +2,7 @@ import { publicStudyId, studyTitle } from "../lib/study";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ArrowUpRight, ChevronDown, Copy, Download, ExternalLink, Link2, Pencil, Plus, RefreshCw, Share2, Trash2, Users } from "lucide-react";
-import { api, type Client, type Project } from "../lib/api";
+import { api, isVendorAccount, auth, type Client, type Project } from "../lib/api";
 import { useQuery } from "../lib/useQuery";
 import { entryLink, getPublicOrigin, normalizeSurvey, type NSurvey } from "../lib/data";
 import { exportCSV, formatDate, money, num } from "../lib/utils";
@@ -291,7 +291,7 @@ function VendorAssignedSurveys() {
 
 export function Surveys() {
   const { user } = usePermissions();
-  const isVendor = user?.role_id === 3 || user?.role_name === "Vendor" || user?.role_name?.toLowerCase().includes("vendor");
+  const isVendor = isVendorAccount(user);
 
   if (isVendor) {
     return <VendorAssignedSurveys />;
@@ -306,14 +306,17 @@ function AdminSurveys() {
   const { toast } = useFeedback();
   const [syncing, setSyncing] = useState(false);
 
+  const [staffLoginRequired, setStaffLoginRequired] = useState(false);
   const [tnbNotice, setTnbNotice] = useState("");
   const market = useQuery(async () => {
     const [surveysRes, clientsRes] = await Promise.all([
       api.get<{ data: any[]; supplier_view?: boolean; tnb?: { ok: boolean; http: number; expired: number; lastEnd?: string } }>("/zamplia"),
       api.get<{ data: Client[] }>("/clients").catch(() => ({ data: [] })),
     ]);
+    setStaffLoginRequired(!!surveysRes.supplier_view);
+    if (surveysRes.supplier_view) return [];
     const feed = surveysRes.tnb;
-    setTnbNotice(surveysRes.supplier_view ? "You’re viewing VMH study IDs. Sign in again with your staff account to see client details." : feed?.ok ? (feed.expired && feed.lastEnd
+    setTnbNotice(feed?.ok ? (feed.expired && feed.lastEnd
       ? (feed.expired === 1 ? "TNB sent one survey. It closed on " : feed.expired + " surveys have closed. The last one ended on ")
         + formatDate(feed.lastEnd + "T12:00:00", false) + "."
       : "") : [401, 403].includes(feed?.http || 0)
@@ -403,7 +406,13 @@ function AdminSurveys() {
         ]}
       />
       <div key={tab} className="anim-fade-in">
-        {tab === "market" ? (
+        {tab === "market" && staffLoginRequired ? (
+          <div role="status" className="rounded-2xl border border-line bg-surface p-6">
+            <h3 className="font-semibold text-ink">Sign in to see client details</h3>
+            <p className="my-3 text-sm text-ink-2">Please confirm your staff account to see client names, survey IDs and rates.</p>
+            <Button onClick={() => { auth.clear(); window.location.reload(); }}>Sign in again</Button>
+          </div>
+        ) : tab === "market" ? (
           <Marketplace
             q={market}
             tnbNotice={tnbNotice}
@@ -522,7 +531,7 @@ function Marketplace({
   onCloned?: () => void;
 }) {
   const { can, user } = usePermissions();
-  const isVendor = user?.role_id === 3 || user?.role_name === "Vendor" || user?.role_name?.toLowerCase().includes("vendor");
+  const isVendor = isVendorAccount(user);
   const { toast } = useFeedback();
   const [search, setSearch] = useState("");
   const [client, setClient] = useState("all");
@@ -532,7 +541,7 @@ function Marketplace({
   const [detail, setDetail] = useState<NSurvey | null>(null);
   const [assign, setAssign] = useState<NSurvey[]>([]);
   const [actionType, setActionType] = useState<"assign" | "link" | "clone">("assign");
-  const [activeLink, setActiveLink] = useState<{ id: string; name: string; url: string } | null>(null);
+  const [activeLink, setActiveLink] = useState<{ id: string; name: string; url: string; client: string; original: string } | null>(null);
   const [cloneStudy, setCloneStudy] = useState<NSurvey | null>(null);
 
   const availableActions = useMemo(() => {
@@ -586,7 +595,7 @@ function Marketplace({
       (s) =>
         (client === "all" || s.client === client) &&
         (status === "all" || s.status === status) &&
-        (!t || s.id.toLowerCase().includes(t) || s.name.toLowerCase().includes(t)),
+        (!t || [s.id, s.publicId, s.name, s.client].some(value => value?.toLowerCase().includes(t))),
     );
     const sorters: Record<string, (a: NSurvey, b: NSurvey) => number> = {
       newest: (a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""),
@@ -683,7 +692,7 @@ function Marketplace({
                       const url = entryLink(ref);
                       navigator.clipboard?.writeText?.(url);
                       toast("Survey entry link copied!", "success");
-                      setActiveLink({ id: ref, name: studyTitle, url });
+                      setActiveLink({ id: ref, name: s.name, client: s.client, original: s.id, url });
                     }}
                   >
                     Link
@@ -856,12 +865,13 @@ function Marketplace({
         open={!!activeLink}
         onClose={() => setActiveLink(null)}
         title="Survey Entry Link"
-        subtitle={`Live respondent routing link for survey #${activeLink?.id}`}
+        subtitle={`${activeLink?.client} · Client study #${activeLink?.original}`}
       >
         <div className="space-y-4">
           <div>
             <p className="mb-1 text-[12px] font-semibold uppercase tracking-wider text-ink-3">Study Name</p>
             <p className="text-[14px] font-medium text-ink">{activeLink?.name}</p>
+            <p className="mt-2 text-[13px] text-ink-2">Vendor reference · {activeLink?.id}</p>
           </div>
           <div>
             <p className="mb-1.5 text-[12px] font-semibold uppercase tracking-wider text-ink-3">Direct Entry URL</p>
@@ -910,7 +920,7 @@ function Marketplace({
 
 function SurveyDrawer({ survey, onClose, onAssign }: { survey: NSurvey | null; onClose: () => void; onAssign: (s: NSurvey) => void }) {
   const { can, user } = usePermissions();
-  const isVendor = user?.role_id === 3 || user?.role_name === "Vendor" || user?.role_name?.toLowerCase().includes("vendor");
+  const isVendor = isVendorAccount(user);
   const id = survey?.id;
   const d = useQuery(
     async () => {
@@ -927,6 +937,7 @@ function SurveyDrawer({ survey, onClose, onAssign }: { survey: NSurvey | null; o
   const rows: [string, string | number][] = s
     ? [
         ["Client", isVendor ? "VMH GROUP" : s.client],
+        ["VMH study ID", s.publicId || s.id],
         [isVendor ? "Payout Rate" : "Client CPI", money(s.cpi)],
         ["Length of interview", `${s.loi} min`],
         ["Incidence rate", `${s.ir}%`],
@@ -1015,7 +1026,7 @@ function SurveyDrawer({ survey, onClose, onAssign }: { survey: NSurvey | null; o
 /* ───────────── My studies ───────────── */
 function MyStudies({ q, onNew }: { q: ReturnType<typeof useQuery<Project[]>>; onNew: () => void }) {
   const { can, user } = usePermissions();
-  const isVendor = user?.role_id === 3 || user?.role_name === "Vendor" || user?.role_name?.toLowerCase().includes("vendor");
+  const isVendor = isVendorAccount(user);
   const { toast, confirm } = useFeedback();
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<Set<string | number>>(new Set());
@@ -1345,7 +1356,7 @@ function StudyDetailDrawer({
   onReload: () => void;
 }) {
   const { can, user } = usePermissions();
-  const isVendor = user?.role_id === 3 || user?.role_name === "Vendor" || user?.role_name?.toLowerCase().includes("vendor");
+  const isVendor = isVendorAccount(user);
   const { toast, confirm } = useFeedback();
   const [editAllot, setEditAllot] = useState<any | null>(null);
 

@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { ChevronRight, Download, Eye, Globe, Laptop, Layers, Users } from "lucide-react";
 import {
   api,
+  isVendorAccount,
   isCompleteSt,
   isOverquotaSt,
   isSecuritySt,
@@ -54,7 +55,7 @@ const normKey = (v?: string | number | null) => String(v ?? "").toLowerCase().tr
 
 export function Reports() {
   const { user } = usePermissions();
-  const isVendor = user?.role_id === 3 || user?.role_name === "Vendor" || user?.role_name?.toLowerCase().includes("vendor");
+  const isVendor = isVendorAccount(user);
 
   const [tab, setTab] = useState<Tab>(isVendor ? "vendors" : "projects");
   const [from, setFrom] = useState("");
