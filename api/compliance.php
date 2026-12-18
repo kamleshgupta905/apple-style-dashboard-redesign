@@ -17,10 +17,13 @@ function complianceSession(): bool {
     ]);
 }
 
-function complianceLogin(int $userId): void {
+function complianceLogin(int $userId, int $secondaryStaffId = 0): void {
     if (!complianceSession()) return;
     session_regenerate_id(true);
     $_SESSION = $userId ? ['uid' => $userId, 'until' => time() + 28800] : [];
+    if ($secondaryStaffId > 0) {
+        $_SESSION = ['inventory_staff' => $secondaryStaffId, 'until' => time() + 28800];
+    }
     session_write_close();
 }
 
@@ -102,11 +105,15 @@ function saveRecords(PDO $db, string $scope, int $owner, int $uid, array $change
 function handleCompliance(string $method): never {
     header('Cache-Control: private, no-store');
     header('X-Content-Type-Options: nosniff');
-    if (!complianceSession() || empty($_SESSION['uid']) || $_SESSION['until'] < time()
-        || (string)$_SESSION['uid'] !== ($_SERVER['HTTP_X_SMR_USER'] ?? '')) {
+    if (!complianceSession()) complianceReply(401, ['message' => 'Please sign in again.']);
+    if (empty($_SESSION['uid']) && !($method === 'POST' && isset($_GET['logout']) && !empty($_SESSION['inventory_staff']))) {
         complianceReply(401, ['message' => 'Sign out and sign back in to access documents.']);
     }
-    $uid = (int)$_SESSION['uid'];
+    if (($_SESSION['until'] ?? 0) < time()
+        || (string)($_SESSION['uid'] ?? $_SESSION['inventory_staff']) !== ($_SERVER['HTTP_X_SMR_USER'] ?? '')) {
+        complianceReply(401, ['message' => 'Sign out and sign back in to access documents.']);
+    }
+    $uid = (int)($_SESSION['uid'] ?? 0);
     if ($method === 'POST' && isset($_GET['logout'])) {
         $_SESSION = [];
         session_destroy();
