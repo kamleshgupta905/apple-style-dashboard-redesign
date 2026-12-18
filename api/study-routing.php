@@ -139,7 +139,7 @@ if ($normalizedRoute === 'survey/launch') {
 function vmhStaffRole(array $row): bool {
     $role = (int)($row['role_id'] ?? 0);
     $name = strtolower(trim((string)($row['role_name'] ?? '')));
-    if (!$role || in_array($role, [3, 8], true) || preg_match('/vendor|supplier|employee/', $name)) return false;
+    if (!$role || in_array($role, [3, 8], true) || in_array($name, ['vendor', 'supplier'], true)) return false;
     if (isset($row['is_active']) && !in_array(strtolower((string)$row['is_active']), ['1', 'true', 'y', 'active'], true)) return false;
     if (isset($row['status']) && !in_array(strtolower((string)$row['status']), ['1', 'true', 'y', 'active'], true)) return false;
     return true;
