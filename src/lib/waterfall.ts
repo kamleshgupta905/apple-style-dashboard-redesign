@@ -158,7 +158,7 @@ async function logSecurityBlock(params: {
         project_id: params.pid,
         vendor: params.vid || "Direct",
         uid: params.uid,
-        reason: params.reason,
+        reasons: params.reason,
         check_type: params.checkType,
         risk_score: params.riskScore,
         device: params.device,
@@ -195,7 +195,7 @@ export async function evaluateLiveEntranceSecurity(opts: {
   try {
     const { data: existingFraud } = await supabase
       .from("smr_fraud_logs")
-      .select("id, reason, check_type")
+      .select("id, reasons, check_type")
       .eq("uid", opts.uid)
       .eq("project_id", opts.pid)
       .limit(1)
@@ -204,7 +204,7 @@ export async function evaluateLiveEntranceSecurity(opts: {
     if (existingFraud) {
       return {
         allowed: false,
-        reason: existingFraud.reason || existingFraud.check_type || "Session previously flagged by security gate",
+        reason: existingFraud.reasons || existingFraud.check_type || "Session previously flagged by security gate",
         checkType: existingFraud.check_type || "Security Block",
         riskScore: 90,
         policy,
@@ -558,16 +558,24 @@ export async function recordStudyClickAndCheckAutoPause(
       // 1. Fetch current study state from smr_projects, fallback to merged Gateway projects
       const { data: proj } = await supabase
         .from("smr_projects")
-        .select("id, project_id, project_name, status, total_clicks, total_completes, auto_pause_clicks, live_url")
+        .select("id, project_id, project_name, status, auto_pause_clicks, live_url")
         .eq("project_id", pid)
         .maybeSingle();
 
       if (proj) {
         resolvedProjectName = proj.project_name || pid;
         resolvedLiveUrl = proj.live_url || undefined;
-        currentClicks = num(proj.total_clicks, 0) + 1;
-        const currentCompletes = num(proj.total_completes, 0);
         autoPauseLimit = num(proj.auto_pause_clicks, 50);
+
+        const { data: pLeads } = await supabase
+          .from("smr_leads")
+          .select("status")
+          .eq("project_id", pid);
+        const existingClicks = Array.isArray(pLeads) ? pLeads.length : 0;
+        const currentCompletes = Array.isArray(pLeads)
+          ? pLeads.filter((l: any) => String(l.status || "").toLowerCase().includes("comp")).length
+          : 0;
+        currentClicks = existingClicks + 1;
 
         shouldAutoPause =
           autoPauseLimit > 0 &&
@@ -577,27 +585,18 @@ export async function recordStudyClickAndCheckAutoPause(
 
         isLive = !shouldAutoPause && (!proj.status || ["live", "active"].includes(String(proj.status).toLowerCase()));
 
-        // 2. Update smr_projects with latest clicks & auto-pause status if triggered
+        // 2. Auto-pause study if threshold reached with 0 completes
         if (shouldAutoPause) {
           console.warn(`[Auto-Pause Triggered] Study #${pid} reached ${currentClicks} clicks with 0 completes (limit: ${autoPauseLimit}). Auto-pausing study.`);
           await supabase
             .from("smr_projects")
             .update({
               status: "Pause",
-              total_clicks: currentClicks,
               updated_at: new Date().toISOString(),
             })
             .eq("project_id", pid);
-        } else {
-          await supabase
-            .from("smr_projects")
-            .update({
-              total_clicks: currentClicks,
-              updated_at: new Date().toISOString(),
-            })
-            .eq("project_id", pid);
+          emitRealtimeEvent("smr_projects", { eventType: "UPDATE" });
         }
-        emitRealtimeEvent("smr_projects", { eventType: "UPDATE" });
       } else {
         try {
           const prjRes = await api.get<{ data: any[] }>("/manage/projects");
@@ -613,12 +612,10 @@ export async function recordStudyClickAndCheckAutoPause(
       }
     }
 
-    // 3. Always record click in smr_leads for live Traffic Leads Stream, Vendors, Surveys & Reports
+    // 3. Always record click in smr_leads using exact schema columns
     try {
-      const isMobile = typeof navigator !== "undefined" && /mobile|android|iphone|ipad/i.test(navigator.userAgent || "");
-      const dev = isMobile ? "Mobile" : "Desktop";
       const now = new Date().toISOString();
-      const { error: leadInsertErr } = await supabase.from("smr_leads").insert([
+      await supabase.from("smr_leads").insert([
         {
           project_id: pid,
           project_name: resolvedProjectName,
@@ -626,26 +623,11 @@ export async function recordStudyClickAndCheckAutoPause(
           vendor_name: vid || "Direct",
           uid,
           status: "Pending",
-          device: dev,
           ip_address: "Live Session",
           country: "—",
           created_at: now,
         },
       ]);
-      if (leadInsertErr) {
-        await supabase.from("smr_leads").insert([
-          {
-            project_id: pid,
-            project_name: resolvedProjectName,
-            vendor: vid || "Direct",
-            uid,
-            status: "Pending",
-            device: dev,
-            ip: "Live Session",
-            created_at: now,
-          },
-        ]);
-      }
       emitRealtimeEvent("smr_leads", { eventType: "INSERT" });
     } catch (leadErr) {
       console.warn("Could not insert smr_lead record:", leadErr);
@@ -665,32 +647,63 @@ export async function recordStudyClickAndCheckAutoPause(
 }
 
 /**
- * Record a successful completion (Status 10) in smr_projects, smr_vendor_allotments & smr_leads
+ * Record a successful completion (Status 10) in smr_leads & smr_vendor_allotments (idempotent)
  */
 export async function recordStudyComplete(pid: string, vid: string, uid: string): Promise<void> {
   markStudyAttempted(uid, pid);
 
   try {
-    // 1. Increment total_completes in smr_projects
+    const uidLow = String(uid || "").trim().toLowerCase();
+    const isPlaceholder =
+      !uidLow ||
+      ["[identifier]", "[uid]", "[rid]", "[respondent_id]", "resp-online", "unknown"].includes(uidLow);
+    if (isPlaceholder) return;
+
+    // 1. Fetch project name from smr_projects (if manual study)
     const { data: proj } = await supabase
       .from("smr_projects")
-      .select("id, project_name, total_completes")
+      .select("id, project_name")
       .eq("project_id", pid)
       .maybeSingle();
 
-    if (proj) {
-      const newCompletes = num(proj.total_completes, 0) + 1;
+    // 2. Check existing lead first so repeated refreshes never double-count completes
+    const { data: existingLead } = await supabase
+      .from("smr_leads")
+      .select("id, status")
+      .eq("uid", uid)
+      .eq("project_id", pid)
+      .order("id", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    const alreadyCompleted =
+      String(existingLead?.status || "").toLowerCase().trim() === "complete";
+
+    const now = new Date().toISOString();
+    if (existingLead) {
       await supabase
-        .from("smr_projects")
-        .update({
-          total_completes: newCompletes,
-          updated_at: new Date().toISOString(),
-        })
-        .eq("project_id", pid);
+        .from("smr_leads")
+        .update({ status: "Complete", reason: "Client verified complete" })
+        .eq("id", existingLead.id);
+    } else {
+      await supabase.from("smr_leads").insert([
+        {
+          project_id: pid,
+          project_name: proj?.project_name || pid,
+          vendor_code: vid || "Direct",
+          vendor_name: vid || "Direct",
+          uid,
+          status: "Complete",
+          ip_address: "Live Session",
+          country: "—",
+          reason: "Client verified complete",
+          created_at: now,
+        },
+      ]);
     }
 
-    // 2. Increment complete_count in smr_vendor_allotments if vid is present (case-insensitive)
-    if (vid) {
+    // 3. Increment complete_count in smr_vendor_allotments idempotently if vid is present
+    if (vid && !alreadyCompleted) {
       const query = supabase.from("smr_vendor_allotments")
         .select("id, complete_count")
         .ilike("vendor_id", vid);
@@ -704,65 +717,15 @@ export async function recordStudyComplete(pid: string, vid: string, uid: string)
           .from("smr_vendor_allotments")
           .update({
             complete_count: newAllotComp,
-            updated_at: new Date().toISOString(),
+            updated_at: now,
           })
           .eq("id", allot.id);
       }
     }
 
-    // 3. Update existing lead or insert if callback landed directly without prior prescreener lead
-    try {
-      const { data: existingLead } = await supabase
-        .from("smr_leads")
-        .select("id")
-        .eq("uid", uid)
-        .eq("project_id", pid)
-        .order("id", { ascending: false })
-        .limit(1)
-        .maybeSingle();
-
-      const now = new Date().toISOString();
-      if (existingLead) {
-        await supabase
-          .from("smr_leads")
-          .update({ status: "Complete", updated_at: now })
-          .eq("id", existingLead.id);
-      } else {
-        const isMob = typeof navigator !== "undefined" && /mobile|android|iphone|ipad/i.test(navigator.userAgent || "");
-        const { error: insErr } = await supabase.from("smr_leads").insert([
-          {
-            project_id: pid,
-            project_name: proj?.project_name || pid,
-            vendor_code: vid || "Direct",
-            vendor_name: vid || "Direct",
-            uid,
-            status: "Complete",
-            device: isMob ? "Mobile" : "Desktop",
-            ip_address: "Live Session",
-            country: "—",
-            created_at: now,
-            updated_at: now,
-          },
-        ]);
-        if (insErr) {
-          await supabase.from("smr_leads").insert([
-            {
-              project_id: pid,
-              project_name: proj?.project_name || pid,
-              vendor: vid || "Direct",
-              uid,
-              status: "Complete",
-              device: isMob ? "Mobile" : "Desktop",
-              ip: "Live Session",
-              created_at: now,
-            },
-          ]);
-        }
-      }
-      emitRealtimeEvent("smr_leads", { eventType: "UPDATE" });
-      emitRealtimeEvent("smr_vendor_allotments", { eventType: "UPDATE" });
-      emitRealtimeEvent("smr_projects", { eventType: "UPDATE" });
-    } catch {}
+    emitRealtimeEvent("smr_leads", { eventType: "UPDATE" });
+    emitRealtimeEvent("smr_vendor_allotments", { eventType: "UPDATE" });
+    emitRealtimeEvent("smr_projects", { eventType: "UPDATE" });
   } catch (err) {
     console.warn("recordStudyComplete error:", err);
   }
@@ -783,6 +746,12 @@ export async function recordStudyDisqualify(
   const statusName = status === "20" ? "Terminate" : status === "30" ? "Overquota" : "Security";
 
   try {
+    const uidLow = String(uid || "").trim().toLowerCase();
+    const isPlaceholder =
+      !uidLow ||
+      ["[identifier]", "[uid]", "[rid]", "[respondent_id]", "resp-online", "unknown"].includes(uidLow);
+    if (isPlaceholder) return;
+
     const now = new Date().toISOString();
     const { data: existingLead } = await supabase
       .from("smr_leads")
@@ -799,12 +768,10 @@ export async function recordStudyDisqualify(
         .update({
           status: statusName,
           reason: reason || null,
-          updated_at: now,
         })
         .eq("id", existingLead.id);
     } else {
-      const isMob = typeof navigator !== "undefined" && /mobile|android|iphone|ipad/i.test(navigator.userAgent || "");
-      const { error: insErr } = await supabase.from("smr_leads").insert([
+      await supabase.from("smr_leads").insert([
         {
           project_id: pid,
           project_name: pid,
@@ -813,28 +780,11 @@ export async function recordStudyDisqualify(
           uid,
           status: statusName,
           reason: reason || null,
-          device: isMob ? "Mobile" : "Desktop",
           ip_address: "Live Session",
           country: "—",
           created_at: now,
-          updated_at: now,
         },
       ]);
-      if (insErr) {
-        await supabase.from("smr_leads").insert([
-          {
-            project_id: pid,
-            project_name: pid,
-            vendor: vid || "Direct",
-            uid,
-            status: statusName,
-            reason: reason || null,
-            device: isMob ? "Mobile" : "Desktop",
-            ip: "Live Session",
-            created_at: now,
-          },
-        ]);
-      }
     }
     emitRealtimeEvent("smr_leads", { eventType: "UPDATE" });
   } catch {}
@@ -847,7 +797,7 @@ export async function recordStudyDisqualify(
           project_id: pid,
           vendor: vid || "Unknown",
           uid,
-          reason: reason || "Security Policy Gate Block",
+          reasons: reason || "Security Policy Gate Block",
           check_type: "Waterfall Security Block",
           risk_score: 85,
           action: "BLOCKED",

@@ -277,7 +277,7 @@ function SurveySession() {
               project_id: pid,
               vendor: vid || "Direct",
               uid,
-              reason,
+              reasons: reason,
               check_type: "Device Policy Block",
               risk_score: 80,
               device: label,
