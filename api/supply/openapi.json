@@ -1,0 +1,177 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "VMH GROUP · Supply Partner API",
+    "version": "1.0.0",
+    "description": "Programmatic Supply API for VMH GROUP survey partners. Authenticate using your 32-character partner access-key header to retrieve allotted live studies, remaining quotas, payout CPIs, and entry links."
+  },
+  "servers": [
+    {
+      "url": "https://api.vmhgroupsmr.com",
+      "description": "VMH GROUP Production API Gateway"
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "AccessKeyAuth": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "access-key",
+        "description": "32-character partner Access Key issued by VMH GROUP"
+      }
+    },
+    "schemas": {
+      "SupplySurvey": {
+        "type": "object",
+        "properties": {
+          "survey_id": {
+            "type": "string",
+            "example": "VMH-S4A732B990DD6B376D1"
+          },
+          "survey_name": {
+            "type": "string",
+            "example": "VMH Research Study"
+          },
+          "brand": {
+            "type": "string",
+            "example": "VMH GROUP"
+          },
+          "cpi": {
+            "type": "number",
+            "format": "float",
+            "example": 1.25
+          },
+          "currency": {
+            "type": "string",
+            "example": "USD"
+          },
+          "loi": {
+            "type": "integer",
+            "example": 12
+          },
+          "ir": {
+            "type": "integer",
+            "example": 70
+          },
+          "quota_limit": {
+            "type": "integer",
+            "example": 250
+          },
+          "completes": {
+            "type": "integer",
+            "example": 8
+          },
+          "remaining_quota": {
+            "type": "integer",
+            "example": 242
+          },
+          "country": {
+            "type": "string",
+            "example": "US"
+          },
+          "status": {
+            "type": "string",
+            "example": "Live"
+          },
+          "entry_link": {
+            "type": "string",
+            "example": "https://api.vmhgroupsmr.com/#/prescreener?pid=VMH-S4A732B990DD6B376D1&vid=<partner-id>&uid=[RESPONDENT_ID]"
+          }
+        }
+      }
+    }
+  },
+  "security": [
+    {
+      "AccessKeyAuth": []
+    }
+  ],
+  "paths": {
+    "/api/supply/projects": {
+      "get": {
+        "summary": "Get Live Allotted Surveys",
+        "description": "Returns only active surveys currently assigned to your partner Access Key.",
+        "responses": {
+          "200": {
+            "description": "Allotted surveys retrieved successfully",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "brand": {
+                      "type": "string"
+                    },
+                    "total": {
+                      "type": "integer"
+                    },
+                    "universal_router_url": {
+                      "type": "string"
+                    },
+                    "surveys": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/SupplySurvey"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid 32-character access-key"
+          }
+        }
+      }
+    },
+    "/api/supply/projects/{survey_id}": {
+      "get": {
+        "summary": "Get Single Survey Specification",
+        "parameters": [
+          {
+            "name": "survey_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Assigned Survey ID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Survey details retrieved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "brand": {
+                      "type": "string"
+                    },
+                    "survey": {
+                      "$ref": "#/components/schemas/SupplySurvey"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid 32-character access-key"
+          },
+          "404": {
+            "description": "Survey not found or not assigned to this access-key"
+          }
+        }
+      }
+    }
+  }
+}
