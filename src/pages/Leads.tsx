@@ -141,7 +141,7 @@ export function Leads() {
         </div>
       ) },
     { key: "uid", header: "Respondent", primary: true, render: (l) => <span className="font-mono text-[13px] font-semibold">{l.uid}</span> },
-    { key: "project_name", header: "Study", render: (l) => <span className="block max-w-[200px] truncate">{!isVendor && l.client_name ? `${l.client_name} · #${l.project_id} · ` : ""}{l.project_name}</span> },
+    { key: "project_name", header: "Study", render: (l) => <span className="block max-w-[240px]"><span className="block font-mono">#{l.project_id}</span><span className="block truncate">{isVendor ? "VMH GROUP · VMH Research Study" : [l.client_name, l.project_name].filter(Boolean).join(" · ")}</span></span> },
     ...(!isVendor
       ? [{ key: "vendor_code", header: "Vendor", render: (l: Lead) => <span className="font-mono text-[12.5px]">{l.vendor_code}</span> }]
       : []),

@@ -24,7 +24,7 @@ export function VendorIntegrationModal({
   const [busy, setBusy] = useState(false);
   const [rotatingKey, setRotatingKey] = useState(false);
   const [copiedSpec, setCopiedSpec] = useState(false);
-  const [accessKey, setAccessKey] = useState("");
+  const [credential, setCredential] = useState({ code: "", key: "" });
 
   // Callbacks state
   const [cbComplete, setCbComplete] = useState("");
@@ -34,6 +34,8 @@ export function VendorIntegrationModal({
 
   const vCode = vendor?.code || vendor?.vendor_code || "";
   const vName = vendor?.name || vendor?.vendor_name || vCode;
+
+  const accessKey = credential.code === vCode ? credential.key : "";
 
   // Load existing callback URLs + 32-char Partner Access Key
   useEffect(() => {
@@ -55,7 +57,7 @@ export function VendorIntegrationModal({
 
     getVendorAccessKey(vCode)
       .then((key) => {
-        if (active) setAccessKey(key);
+        if (active) setCredential({ code: vCode, key });
       })
       .catch(() => {});
 
@@ -71,37 +73,47 @@ export function VendorIntegrationModal({
       ? window.location.origin
       : "https://api.vmhgroupsmr.com";
   const localOrigin = typeof window !== "undefined" ? window.location.origin : "https://api.vmhgroupsmr.com";
-  const effectiveKey = accessKey || vCode;
-  const routerUrl = `${publicOrigin}/#/router?key=${encodeURIComponent(effectiveKey)}&uid=[RESPONDENT_ID]`;
-  const testRouterUrl = `${localOrigin}/#/router?key=${encodeURIComponent(effectiveKey)}&uid=TEST_USER_${Date.now().toString().slice(-4)}`;
-  const campaignTemplate = `${publicOrigin}/#/prescreener?pid=[STUDY_ID]&key=${encodeURIComponent(effectiveKey)}&uid=[RESPONDENT_ID]`;
+  const effectiveKey = accessKey;
+  const routerUrl = `${publicOrigin}/#/router?vid=${encodeURIComponent(vCode)}&uid=[RESPONDENT_ID]`;
+  const testRouterUrl = `${localOrigin}/#/router?vid=${encodeURIComponent(vCode)}&uid=TEST_USER_${Date.now().toString().slice(-4)}`;
+  const campaignTemplate = `${publicOrigin}/#/prescreener?pid=[STUDY_ID]&vid=${encodeURIComponent(vCode)}&uid=[RESPONDENT_ID]`;
   const feedUrl = `${publicOrigin}/#/vendor-feed?key=${encodeURIComponent(effectiveKey)}`;
   const supplyEndpointUrl = `${publicOrigin}/api/supply/projects`;
   const supplyDocUrl = `${publicOrigin}/#/api-docs?key=${encodeURIComponent(effectiveKey)}`;
   const hashingDocUrl = `${publicOrigin}/#/hashing-guide?key=${encodeURIComponent(effectiveKey)}`;
   const s2sDocUrl = `${publicOrigin}/#/s2s-guide?key=${encodeURIComponent(effectiveKey)}`;
 
-  const copyVendorOnboardingSpec = () => {
-    const text =
-      `Access Key: ${effectiveKey}\n` +
-      `API Documentation: ${supplyDocUrl}\n` +
-      `Live Supply API Endpoint (Header: access-key): ${supplyEndpointUrl}\n` +
-      `Universal Router Link: ${routerUrl}\n\n` +
-      `VMH GROUP Integration Spec — Relevant Documentation:\n\n` +
-      `Supply API Documentation: ${supplyDocUrl}\n` +
-      `Redirect URL Hashing Guide: ${hashingDocUrl}\n` +
-      `S2S (Server-to-Server) Integration Guide: ${s2sDocUrl}\n` +
-      `Live Survey Inventory JSON Feed: ${feedUrl}\n\n` +
-      `Please share your 3 (+1 optional) Return Redirect URLs with [UID] macro:\n` +
-      `• Complete (Status 10): https://yourdomain.com/callback?status=10&uid=[UID]\n` +
-      `• Terminate (Status 20): https://yourdomain.com/callback?status=20&uid=[UID]\n` +
-      `• Overquota (Status 30): https://yourdomain.com/callback?status=30&uid=[UID]\n` +
-      `• Security (Status 40 · Optional): https://yourdomain.com/callback?status=40&uid=[UID]\n`;
-
-    navigator.clipboard.writeText(text);
-    setCopiedSpec(true);
-    toast("Partner Integration Spec copied!");
-    setTimeout(() => setCopiedSpec(false), 2500);
+  const copyVendorOnboardingSpec = async () => {
+    if (!accessKey || rotatingKey) return;
+    const text = [
+      `VMH GROUP | Partner ID ${vCode}`,
+      `GET ${supplyEndpointUrl}`,
+      `access-key: ${accessKey}`,
+      "Accept: application/json",
+      "",
+      "Send the access-key header from your server. Keep the key private.",
+      "A successful response contains total and surveys. A total of 0 means no live assignments are available.",
+      "Use each survey's entry_link. Replace [RESPONDENT_ID] with a unique URL-encoded respondent ID.",
+      `Single survey: GET ${supplyEndpointUrl}/{survey_id}`,
+      `OpenAPI JSON: ${publicOrigin}/api/supply/openapi.json`,
+      `Universal router: ${routerUrl}`,
+      "",
+      "Browser links for your team",
+      `Feed preview: ${feedUrl}`,
+      `API guide: ${publicOrigin}/#/api-docs`,
+      `Redirect signing: ${publicOrigin}/#/hashing-guide`,
+      `S2S and return URLs: ${publicOrigin}/#/s2s-guide`,
+      "",
+      "Please send your return URLs with [UID] for Complete (10), Terminate (20), Overquota (30) and optionally Security (40).",
+    ].join("\n");
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedSpec(true);
+      toast("Partner spec copied. Share it privately.");
+      setTimeout(() => setCopiedSpec(false), 2500);
+    } catch {
+      toast("Copy failed. Allow clipboard access and try again.");
+    }
   };
 
   const rotateAccessKey = async () => {
@@ -117,7 +129,7 @@ export function VendorIntegrationModal({
     try {
       const nextKey = generateAccessKey32();
       await saveVendorApiKeyOverride(vCode, nextKey);
-      setAccessKey(nextKey);
+      setCredential({ code: vCode, key: nextKey });
       toast(`New 32-char Access Key issued for ${vName}`);
     } catch (e: any) {
       toast(e?.message || "Failed to regenerate access key", "error");
@@ -163,6 +175,7 @@ export function VendorIntegrationModal({
             size="sm"
             variant="secondary"
             icon={copiedSpec ? <Check size={14} /> : <Copy size={14} />}
+            disabled={!accessKey || rotatingKey}
             onClick={copyVendorOnboardingSpec}
           >
             {copiedSpec ? "Copied!" : "Copy Full Partner Spec"}
@@ -194,7 +207,7 @@ export function VendorIntegrationModal({
                   <span className="text-[12.5px] font-semibold text-ink">1 Entry Link + Key</span>
                 </div>
                 <p className="text-[12px] leading-relaxed text-ink-3">
-                  Share <strong>1 Universal Router Link</strong> (authenticated by their 32-char Access Key) or study-specific entry links.
+                  Share the <strong>universal router link</strong> or a study link with respondents. Keep the API key private.
                 </p>
               </div>
               <div className="space-y-1">
@@ -326,7 +339,7 @@ export function VendorIntegrationModal({
         {tab === "api" && (
           <div className="space-y-4">
             <div className="rounded-2xl border border-line bg-fill/50 p-4 text-xs text-ink-3 leading-relaxed">
-              Send <strong>{vName}</strong> their unique 32-character Access Key and the 3 public documentation guides below. Zero login is required, and client names, client CPIs, and margins are strictly hidden.
+              For <strong>{vName}</strong>, use the GET endpoint below with the <code>access-key</code> header. The feed preview and guides open in a browser. Share the key privately with the integration team.
             </div>
 
             <div className="rounded-2xl border border-accent/25 bg-accent-soft/20 p-4 space-y-2.5">
@@ -343,7 +356,7 @@ export function VendorIntegrationModal({
                   value={accessKey || "Generating 32-char key..."}
                   className="flex-1 rounded-xl border border-line bg-surface px-3 py-2.5 font-mono text-[13px] font-semibold text-ink select-all focus:outline-none"
                 />
-                <CopyButton text={effectiveKey} label="Copy Key" />
+                {accessKey && <CopyButton text={effectiveKey} label="Copy Key" />}
                 <Button
                   size="sm"
                   variant="secondary"
@@ -361,7 +374,7 @@ export function VendorIntegrationModal({
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <Code2 size={15} className="text-ink-2" />
-                  <h4 className="text-sm font-semibold text-ink">Live Programmatic JSON Endpoint</h4>
+                  <h4 className="text-sm font-semibold text-ink">Survey API endpoint</h4>
                 </div>
                 <Badge tone="green">GET · application/json</Badge>
               </div>
@@ -373,6 +386,7 @@ export function VendorIntegrationModal({
                 />
                 <CopyButton text={supplyEndpointUrl} label="Copy Endpoint" />
               </div>
+              <p className="text-xs text-ink-3">Browser preview for your team</p>
               <div className="flex items-center gap-2">
                 <input
                   readOnly

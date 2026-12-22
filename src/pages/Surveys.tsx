@@ -2,7 +2,7 @@ import { publicStudyId, studyTitle } from "../lib/study";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ArrowUpRight, ChevronDown, Copy, Download, ExternalLink, Link2, Pencil, Plus, RefreshCw, Share2, Trash2, Users } from "lucide-react";
-import { api, isVendorAccount, auth, type Client, type Project } from "../lib/api";
+import { api, deliveredCount, isVendorAccount, auth, type Lead, type Client, type Project } from "../lib/api";
 import { useQuery } from "../lib/useQuery";
 import { entryLink, getPublicOrigin, normalizeSurvey, type NSurvey } from "../lib/data";
 import { exportCSV, formatDate, money, num } from "../lib/utils";
@@ -40,9 +40,11 @@ function VendorAssignedSurveys() {
 
   const vendorsQuery = useQuery(async () => (await api.get<{ data: any[] }>("/vendors")).data || [], []);
   const allotmentsQuery = useQuery(async () => (await api.get<{ data: any[] }>("/vendor/allotments")).data || [], []);
+  const outcomes = useQuery(async () => (await api.get<{ data: Lead[] }>("/leads", { limit: 500 })).data || [], []);
   // Live Supabase Realtime for Vendor allotments, projects & leads
   useRealtime(["smr_projects", "smr_vendor_allotments", "smr_leads"], () => {
     allotmentsQuery.reload();
+    outcomes.reload();
   });
 
   const uName = (user?.username || "").toLowerCase().trim();
@@ -111,7 +113,7 @@ function VendorAssignedSurveys() {
         const st = allot.status || "Live";
         const cpi = num(allot.vendor_cpi);
         const target = num(allot.quota_limit);
-        const completes = num(allot.complete_count);
+        const completes = deliveredCount(allot, outcomes.data || []);
         const loi = num(allot.loi, 15);
         const ir = num(allot.ir, 75);
         const origin = getPublicOrigin();
@@ -136,7 +138,7 @@ function VendorAssignedSurveys() {
         if (t && !s.id.toLowerCase().includes(t) && !s.name.toLowerCase().includes(t)) return false;
         return true;
       });
-  }, [myAllotments, search, status, activeVendorCode]);
+  }, [myAllotments, search, status, activeVendorCode, outcomes.data]);
 
   const cols: Column<any>[] = [
     {

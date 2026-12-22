@@ -26,7 +26,7 @@ if (in_array($reqOrigin, $allowedOrigins, true)) {
     header('Vary: Origin');
 }
 header('Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With, X-SMR-Auth');
+header('Access-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With, X-SMR-Auth, X-SMR-Role, access-key, x-access-key, x-api-key');
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(200);
@@ -664,7 +664,19 @@ function vmhSupabaseSyncOutcome(array $ctx): array {
         }
     }
 
+    // Publish only an opaque invalidation after both stores have finished.
+    @file_put_contents(vmhRouteCache() . '.outcome', bin2hex(random_bytes(12)), LOCK_EX);
     return ['synced' => $leadSynced, 'already_completed' => $alreadyCompleted];
+}
+
+if (str_starts_with($normalizedRoute, 'supply/')) {
+    require __DIR__ . '/supply.php';
+}
+
+if ($normalizedRoute === 'survey/outcome-revision' && $method === 'GET') {
+    header('Cache-Control: private, no-store');
+    echo json_encode(['revision' => (string)@file_get_contents(vmhRouteCache() . '.outcome')]);
+    exit;
 }
 
 // SMR Official Swagger UI & Suppliers API Documentation Portal
@@ -6273,6 +6285,16 @@ if ($normalizedRoute === 'leads' || str_starts_with($normalizedRoute, 'leads') |
             $stmt = $db->prepare($query);
             $stmt->execute($params);
             $leads = $stmt->fetchAll(PDO::FETCH_ASSOC);
+            header('Cache-Control: private, no-store');
+            if (!vmhStaffInventory()) {
+                foreach ($leads as &$lead) {
+                    $lead['project_id'] = vmhPublicStudy((string)$lead['project_id']);
+                    $lead['project_name'] = 'VMH Research Study';
+                    $lead['client_name'] = 'VMH GROUP';
+                    unset($lead['client_id']);
+                }
+                unset($lead);
+            }
 
             echo json_encode([
                 'success' => true,

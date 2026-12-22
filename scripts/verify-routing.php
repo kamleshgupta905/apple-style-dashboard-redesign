@@ -18,6 +18,21 @@ foreach ([['role_id' => 3], ['role_id' => 8], ['role_id' => 2, 'role_name' => 'V
     checkRouting(!vmhStaffRole($account), 'Vendor, inactive or unknown account must not get staff inventory');
 }
 
+require_once __DIR__ . '/../public/api/supply.php';
+$panel = ['vendor_id' => 'QA', 'status' => 'Active', 'project_id' => 'manual-1',
+    'vendor_cpi' => 1.25, 'quota_limit' => 5, 'complete_count' => 2];
+$projects = ['manual-1' => ['status' => 'Live', 'client_name' => 'Private client', 'cpi' => 4.75]];
+$feed = vmhSupplyStudies('QA', [$panel], $projects);
+$shown = $feed[vmhStudyId('manual-1')];
+checkRouting($shown['remaining_quota'] === 3 && $shown['cpi'] === 1.25, 'Partner quota and payout');
+checkRouting(!str_contains(json_encode($shown), 'manual-1') && !isset($shown['client_name'])
+    && !str_contains($shown['entry_link'], 'key=') && str_contains($shown['entry_link'], '[RESPONDENT_ID]'), 'Partner projection');
+foreach ([['vendor_id' => 'Other'], ['status' => 'Paused'], ['complete_count' => 5]] as $change) {
+    checkRouting(!vmhSupplyStudies('QA', [array_replace($panel, $change)], $projects), 'Unavailable assignment');
+}
+$projects['manual-1']['status'] = 'Closed';
+checkRouting(!vmhSupplyStudies('QA', [$panel], $projects), 'Closed study');
+
 $number = '52138';
 $ss = vmhStudyId($number, 'partner:ss');
 $z = vmhStudyId($number, 'zamplia');

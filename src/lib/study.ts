@@ -46,7 +46,7 @@ export async function vendorRows(rows: any[]) {
   return rows.map(r => {
     const id = assignedRef(r) || labels.get(String(r.project_id)) || "";
     const info = metadata.get(id);
-    return { ...r, loi: r.loi ?? info?.loi, ir: r.ir ?? info?.ir, project_id: id, project_name: studyTitle, client_name: "VMH GROUP",
+    return { ...r, client_id: undefined, client_code: undefined, survey_id: id, loi: r.loi ?? info?.loi, ir: r.ir ?? info?.ir, project_id: id, project_name: studyTitle, client_name: "VMH GROUP",
       entry_link: id && r.vendor_id ? studyLink(window.location.origin, r.vendor_id, id) : undefined };
   });
 }

@@ -125,6 +125,7 @@ async function request<T = any>(method: string, path: string, opts: { params?: P
     try {
       res = await fetch(url.toString(), {
         method,
+        cache: "no-store",
         headers,
         body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
       });
@@ -330,6 +331,17 @@ async function fetchMergedAllotments(): Promise<{ rows: any[]; supaOk: boolean }
   return { rows, supaOk: !supaRes.error };
 }
 
+// The outcome can arrive before the allocation counter. Reconcile the display
+// per assignment without writing to billing or counting the same result twice.
+export function deliveredCount(allot: Allotment, leads: Lead[]) {
+  const vendor = String(allot.vendor_id).trim().toLowerCase();
+  const assigned = Date.parse(allot.created_at);
+  const completed = leads.filter(l => String(l.vendor_code).trim().toLowerCase() === vendor
+    && l.project_id === allot.project_id && isCompleteSt(l.status)
+    && (!Number.isFinite(assigned) || Date.parse(l.created_at) >= assigned)).length;
+  return Math.max(Number(allot.complete_count) || 0, completed);
+}
+
 function normalizeLeadRow(l: any) {
   return {
     ...l,
@@ -345,6 +357,7 @@ function normalizeLeadRow(l: any) {
 }
 
 async function fetchMergedLeads(limit = 500): Promise<{ rows: any[]; supaOk: boolean }> {
+  const vendor = vendorSession();
   const [supaRes, gwRes] = await Promise.all([
     supabase.from("smr_leads").select("*").order("id", { ascending: false }).limit(limit),
     request<{ data?: any[] }>("GET", "/leads", { params: { limit } }).catch(() => null),
@@ -352,35 +365,48 @@ async function fetchMergedLeads(limit = 500): Promise<{ rows: any[]; supaOk: boo
   const supaRows = !supaRes.error && Array.isArray(supaRes.data) ? supaRes.data.map(normalizeLeadRow) : [];
   const gwRows = Array.isArray(gwRes?.data) ? gwRes!.data.map(normalizeLeadRow) : [];
 
-  const mergedMap = new Map<string, any>();
-  const isGenericUid = (u: string) =>
-    !u || u === "[identifier]" || u === "[uid]" || u === "[respondent_id]" || u.startsWith("resp_");
+  // Resolve public references before grouping traffic, including analytics and reports.
+  const combined = [...gwRows, ...supaRows];
+  const visible = vendor ? await vendorRows(combined) : combined;
+  if (!vendor) {
+    const ids = [...new Set<string>(visible.map(l => String(l.project_id || "")).filter(Boolean))];
+    const studies = new Map<string, Partial<Lead>>();
+    for (let i = 0; i < ids.length; i += 500) {
+      const result = await request<{ data: Record<string, Partial<Lead>> }>("POST", "/survey/staff-studies", {
+        body: { ids: ids.slice(i, i + 500) },
+      }).catch(() => null);
+      for (const [id, study] of Object.entries(result?.data || {})) studies.set(id, study);
+    }
+    for (const lead of visible) {
+      const study = studies.get(String(lead.project_id));
+      if (study?.project_id) Object.assign(lead, study);
+    }
+  }
 
-  gwRows.forEach((l: any, idx: number) => {
-    const uid = String(l.uid || "").toLowerCase().trim();
-    const pid = String(l.project_id || "").toLowerCase().trim();
-    const vc = String(l.vendor_code || "").toLowerCase().trim();
-    const key = !isGenericUid(uid) && l.id == null
-      ? `${uid}::${pid}::${vc}`
-      : `gw-${l.id ?? idx}::${pid}`;
-    mergedMap.set(key, l);
+  // Pair mirrored records one-to-one across stores. Keep separate attempts in
+  // either store, and never pair generic UIDs or traffic from different panels.
+  const rows = visible.slice(0, gwRows.length);
+  const mirrors = new Map<string, number[]>();
+  const identity = (l: any) => {
+    const uid = String(l.uid || "").trim();
+    if (!uid || /^\[.*\]$|^resp_/i.test(uid) || !l.project_id || !l.vendor_code) return "";
+    return JSON.stringify([uid, l.vmh_id || String(l.project_id), String(l.vendor_code).trim().toLowerCase()]);
+  };
+  rows.forEach((l, i) => {
+    const key = identity(l);
+    if (!key) return;
+    if (!mirrors.has(key)) mirrors.set(key, []);
+    mirrors.get(key)!.push(i);
   });
-  supaRows.forEach((l: any, idx: number) => {
-    const uid = String(l.uid || "").toLowerCase().trim();
-    const pid = String(l.project_id || "").toLowerCase().trim();
-    const vc = String(l.vendor_code || "").toLowerCase().trim();
-    const key = !isGenericUid(uid)
-      ? `supa::${uid}::${pid}::${vc}::${l.id ?? idx}`
-      : `supa-${l.id ?? idx}::${pid}`;
-    mergedMap.set(key, l);
-  });
-
-  const rows = Array.from(mergedMap.values())
-    .sort((a, b) => Date.parse(b.created_at || "") - Date.parse(a.created_at || ""))
-    .slice(0, limit);
-
-  if (vendorSession()) return { rows: await vendorRows(rows), supaOk: !supaRes.error };
-  return { rows, supaOk: !supaRes.error };
+  for (const lead of visible.slice(gwRows.length)) {
+    const i = mirrors.get(identity(lead))?.shift();
+    if (i == null) rows.push(lead);
+    else if (isPendingSt(rows[i].status) || isCompleteSt(lead.status)) {
+      rows[i] = { ...rows[i], ...lead };
+    }
+  }
+  rows.sort((a, b) => Date.parse(b.created_at || "") - Date.parse(a.created_at || ""));
+  return { rows: rows.slice(0, limit), supaOk: !supaRes.error };
 }
 
 export const api = {
@@ -493,14 +519,6 @@ export const api = {
       if (path === "/leads" || path === "/traffic/leads") {
         const limit = Number(params?.limit) || 500;
         const { rows: normalized, supaOk } = await fetchMergedLeads(limit);
-        if (!vendorSession() && normalized.length) {
-          const ids = [...new Set(normalized.map(l => String(l.project_id || "")).filter(Boolean))];
-          const details = await request<{data: Record<string, Partial<Lead>>}>("POST", "/survey/staff-studies", { body: { ids } }).catch(() => null);
-          for (const lead of normalized) {
-            const study = details?.data?.[lead.project_id];
-            if (study?.client_name) Object.assign(lead, study);
-          }
-        }
         if (normalized.length > 0 || supaOk) {
           const total = normalized.length;
           const complete = normalized.filter((l) => isCompleteSt(l.status)).length;
@@ -741,7 +759,9 @@ export const api = {
 
         const chartData: Record<string, number> = {};
         leads.forEach((l) => {
-          const pName = l.project_name || l.project_id || "Unassigned Study";
+          const pName = l.project_id
+            ? `#${l.project_id} · ${l.client_name || l.project_name || "Study"}`
+            : l.project_name || "Unassigned Study";
           chartData[pName] = (chartData[pName] || 0) + 1;
         });
 
@@ -1929,6 +1949,7 @@ export interface Client {
 
 export interface Lead {
   id: number;
+  client_id?: string | number;
   client_name?: string;
   project_id: string;
   project_name: string;

@@ -20,6 +20,8 @@ function vmhRouteIndex(array $studies): array {
             'id' => $id, 'ref' => $ref, 'source' => $study['_route_source'],
             'name' => $study['survey_name'] ?? $study['Name'] ?? $study['name'] ?? '',
             'client' => $study['client_name'] ?? $study['client'] ?? '',
+            'client_id' => $study['client_id'] ?? null,
+            'country' => $study['country'] ?? '',
             'loi' => $study['loi'] ?? $study['Loi'] ?? null,
             'ir' => $study['ir'] ?? $study['Ir'] ?? null,
             'status' => strtolower(trim((string)($study['status'] ?? 'live'))),
@@ -87,17 +89,60 @@ function vmhUnavailable(): never {
     exit;
 }
 
+// Keep staff labels after inventory closes. This index never contains launch URLs
+// and must never be consulted by the respondent router.
+function vmhStudyHistory(): string {
+    return vmhRouteCache() . '.labels';
+}
+
+function vmhRememberStudies(array $studies): void {
+    if (!$studies) return;
+    $handle = @fopen(vmhStudyHistory(), 'c+');
+    if (!$handle) return;
+    if (flock($handle, LOCK_EX)) {
+        $history = json_decode(stream_get_contents($handle), true) ?: [];
+        $now = time();
+        foreach ($studies as $ref => $row) {
+            $history[$ref] = ['seen' => $now] + array_intersect_key($row, array_flip(['id','name','client','client_id']));
+        }
+        $history = array_filter($history, fn($row) => $row['seen'] > $now - 90 * 86400);
+        $encoded = json_encode($history);
+        if ($encoded !== false) {
+            rewind($handle);
+            ftruncate($handle, 0);
+            fwrite($handle, $encoded);
+            fflush($handle);
+        }
+        flock($handle, LOCK_UN);
+    }
+    fclose($handle);
+}
+
 if ($normalizedRoute === 'survey/staff-studies' && $method === 'POST') {
     header('Cache-Control: private, no-store');
-    $details = [];
+    $details = $activeStudies = [];
     if (vmhStaffInventory() && is_array($body['ids'] ?? null)) {
         foreach (array_slice($body['ids'], 0, 500) as $id) {
             if (!is_string($id) || strlen($id) > 128) continue;
             $row = vmhRoute($id);
-            if (!$row || empty($row['client'])) continue;
-            $details[$id] = ['project_id' => $row['id'], 'project_name' => $row['name'], 'client_name' => $row['client']];
+            if ($row) $activeStudies[$row['ref']] = $row;
+            if (!$row && preg_match('/^VMH-[SP][A-F0-9]{18}$/D', $id)) {
+                $history ??= json_decode((string)@file_get_contents(vmhStudyHistory()), true) ?: [];
+                $row = $history[$id] ?? null;
+            }
+            if (!$row && preg_match('/^VMH-S[A-F0-9]{18}$/D', $id)) {
+                // Older gateway entries already saved the exact public/original pair.
+                $receipts ??= array_column(json_decode((string)@file_get_contents($DATA_DIR . '/leads.json'), true) ?: [], 'project_id', 'vmh_id');
+                if (!empty($receipts[$id])) $row = ['id' => $receipts[$id], 'name' => '', 'client' => ''];
+            }
+            if (!$row) continue;
+            $details[$id] = array_filter([
+                'project_id' => $row['id'], 'project_name' => $row['name'], 'client_name' => $row['client'],
+                'client_id' => $row['client_id'] ?? null, 'vmh_id' => $row['ref'] ?? $id,
+            ], fn($v) => $v !== '' && $v !== null);
         }
     }
+    vmhRememberStudies($activeStudies);
     echo json_encode(['data' => (object)$details]);
     exit;
 }
@@ -130,6 +175,7 @@ if ($normalizedRoute === 'survey/launch') {
     if (!$study || $study['ref'] !== $pid) vmhUnavailable();
     $url = vmhDestination($study, $uid, $_SERVER['REMOTE_ADDR'] ?? '');
     if (!$url) vmhUnavailable();
+    vmhRememberStudies([$pid => $study]);
     header('Location: ' . $url, true, 303);
     exit;
 }

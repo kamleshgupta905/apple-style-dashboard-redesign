@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { ArrowUpRight, CircleDollarSign, Copy, ExternalLink, MousePointerClick, Radio, RefreshCw, Target, TrendingUp } from "lucide-react";
-import { api, isVendorAccount, type Lead } from "../lib/api";
+import { api, deliveredCount, isVendorAccount, type Lead } from "../lib/api";
 import { useQuery } from "../lib/useQuery";
 import { useRealtime } from "../lib/useRealtime";
 import { compact, money, num, timeAgo } from "../lib/utils";
@@ -19,6 +19,7 @@ interface Analytics {
   deviceStats: Record<string, number>;
 }
 interface Unified {
+  leads?: Lead[];
   clients: any[];
   vendors: any[];
   projects: any[];
@@ -88,15 +89,14 @@ export function Dashboard({ userName }: { userName: string }) {
 
   const q = useQuery(
     async () => {
-      const [a, u, l] = await Promise.all([
+      const [a, u] = await Promise.all([
         api.get<Analytics>("/dashboard/analytics"),
         api.get<{ data: Unified }>("/reports/unified"),
-        api.get<{ data: Lead[] }>("/leads", { limit: 250 }),
       ]);
-      return { a, u: u.data, leads: l.data || [] };
+      const leads = u.data?.leads ?? (await api.get<{ data: Lead[] }>("/leads", { limit: 250 })).data;
+      return { a, u: u.data, leads: leads || [] };
     },
     [],
-    { poll: 20000 },
   );
 
   const d = q.data;
@@ -126,21 +126,13 @@ export function Dashboard({ userName }: { userName: string }) {
   const stats = useMemo(() => {
     if (!d) return null;
     if (isVendor) {
-      const uniVendor = (d.u?.vendors || []).find((v: any) => {
-        const vc = (v.vendor_code || v.vendor_id || "").toLowerCase().trim();
-        const vn = (v.vendor_name || v.name || "").toLowerCase().trim();
-        const vid = String(v.id || "").toLowerCase().trim();
-        return vendorIdentifiers.has(vc) || vendorIdentifiers.has(vn) || vendorIdentifiers.has(vid);
-      });
-
       const leadCompletes = vendorLeads.filter((l) =>
         ["complete", "completed", "10"].includes(String(l.status).toLowerCase()),
       ).length;
-      const allotCompletes = myAllots.reduce((acc, a) => acc + num(a.complete_count), 0);
-      const completes = uniVendor ? num(uniVendor.total_completes) : Math.max(leadCompletes, allotCompletes);
-      const clicks = uniVendor ? num(uniVendor.total_clicks) : Math.max(vendorLeads.length, completes);
-      const allotPayout = myAllots.reduce((acc, a) => acc + num(a.complete_count) * num(a.vendor_cpi), 0);
-      const payout = uniVendor ? num(uniVendor.total_payout) : allotPayout;
+      const allotCompletes = myAllots.reduce((acc, a) => acc + deliveredCount(a, vendorLeads), 0);
+      const completes = Math.max(leadCompletes, allotCompletes);
+      const clicks = Math.max(vendorLeads.length, completes);
+      const payout = myAllots.reduce((acc, a) => acc + num(a.complete_count) * num(a.vendor_cpi), 0);
       const rate = clicks > 0 ? Number(((completes / clicks) * 100).toFixed(1)) : 0;
 
       return {
@@ -184,7 +176,7 @@ export function Dashboard({ userName }: { userName: string }) {
     { label: "Gross revenue", value: stats.revenue, prefix: "$", decimals: 2, icon: CircleDollarSign, tone: "text-green bg-green-soft", sub: "From delivered completes" },
     { label: "Net margin", value: stats.margin, prefix: "$", decimals: 2, icon: TrendingUp, tone: "text-accent bg-accent-soft", sub: `Vendor payout ${money(stats.payout)}` },
     { label: "Routed clicks", value: stats.clicks, icon: MousePointerClick, tone: "text-purple bg-purple-soft", sub: `${num(d?.a?.pendingLeads)} pending` },
-    { label: "Conversion", value: stats.rate, suffix: "%", decimals: 1, icon: Target, tone: "text-orange bg-orange-soft", sub: `${stats.completes} completes` },
+    { label: "Conversion", value: stats.rate, suffix: "%", decimals: 1, icon: Target, tone: "text-orange bg-orange-soft", sub: `${stats.completes} ${stats.completes === 1 ? "complete" : "completes"}` },
   ]);
 
   const devices = useMemo(() => {
@@ -215,10 +207,7 @@ export function Dashboard({ userName }: { userName: string }) {
     if (isVendor) {
       if (myAllots.length === 0) return [];
       return myAllots.map((a: any) => {
-        const proj = (d?.u?.projects || []).find(
-          (p: any) => String(p.project_id) === String(a.project_id) || String(p.id) === String(a.project_id)
-        );
-        const label = proj?.project_name || a.project_name || `Study #${a.project_id}`;
+        const label = `#${a.project_id} · VMH Research Study`;
         const studyClicks = vendorLeads.filter(
           (l: any) => String(l.project_id) === String(a.project_id) || String(l.pid) === String(a.project_id)
         ).length;
@@ -327,7 +316,7 @@ export function Dashboard({ userName }: { userName: string }) {
           {/* Live stream */}
           <Card className="anim-fade-up overflow-hidden lg:col-span-3" style={{ animationDelay: "220ms" }}>
             <div className="flex items-center justify-between px-5 pt-5 sm:px-6 sm:pt-6">
-              <SectionTitle title="Live traffic" hint="Auto-refreshes every 20s" />
+              <SectionTitle title="Live traffic" hint="Updates automatically" />
               <a href="#/leads" className="-mt-4 flex items-center gap-1 text-[13px] font-medium text-accent hover:underline">
                 View all <ArrowUpRight size={14} />
               </a>
@@ -347,7 +336,7 @@ export function Dashboard({ userName }: { userName: string }) {
                 <ul>
                   {(isVendor ? vendorLeads : d.leads).slice(0, 7).map((l, i) => (
                     <li
-                      key={l.id}
+                      key={`${l.id}-${l.project_id}-${i}`}
                       style={{ animationDelay: `${i * 40}ms` }}
                       className="anim-fade-up flex items-center gap-3 rounded-2xl px-3 py-2.5 transition-colors hover:bg-fill/70"
                     >
@@ -355,9 +344,9 @@ export function Dashboard({ userName }: { userName: string }) {
                         <Radio size={16} />
                       </span>
                       <div className="min-w-0 flex-1">
-                        <p className="truncate text-[14px] font-medium text-ink">{!isVendor && l.client_name ? `${l.client_name} · #${l.project_id} · ` : ""}{l.project_name}</p>
+                        <p className="truncate text-[14px] font-medium text-ink"><span className="font-mono">#{l.project_id}</span> · {isVendor ? "VMH Research Study" : l.project_name}</p>
                         <p className="truncate text-[12px] text-ink-3">
-                          {isVendor ? `${l.country} · ${timeAgo(l.created_at)}` : `${l.vendor_name || l.vendor_code} · ${l.country} · ${timeAgo(l.created_at)}`}
+                          {isVendor ? `VMH GROUP · ${l.country} · ${timeAgo(l.created_at)}` : `${l.client_name || ""}${l.client_id != null ? " #" + l.client_id : ""}${l.client_name ? " · " : ""}${l.vendor_name || l.vendor_code} · ${l.country} · ${timeAgo(l.created_at)}`}
                         </p>
                       </div>
                       <StatusBadge status={l.status} />
@@ -411,7 +400,7 @@ export function Dashboard({ userName }: { userName: string }) {
                             <span className="font-semibold text-green text-[13px] tabular shrink-0">{money(a.vendor_cpi)}</span>
                           </div>
                           <div className="flex items-center justify-between text-[11px] text-ink-3 mb-2.5 tabular">
-                            <span>Quota: {a.complete_count || 0}/{a.quota_limit}</span>
+                            <span>Quota: {deliveredCount(a, vendorLeads)}/{a.quota_limit}</span>
                             <StatusBadge status={a.status || "Live"} />
                           </div>
                           <div className="flex gap-1.5">

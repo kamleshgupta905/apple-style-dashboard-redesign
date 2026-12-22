@@ -9,22 +9,34 @@ export function useQuery<T>(fn: () => Promise<T>, deps: unknown[] = [], opts: { 
   const fnRef = useRef(fn);
   fnRef.current = fn;
   const alive = useRef(true);
+  const generation = useRef(0);
+  const pending = useRef(false);
+  const queued = useRef(false);
 
   const run = useCallback(async (silent = false) => {
+    if (silent && pending.current) {
+      queued.current = true;
+      return;
+    }
+    const sequence = ++generation.current;
+    pending.current = true;
+    queued.current = false;
     if (silent) setRefreshing(true);
     else setLoading(true);
     try {
       const r = await fnRef.current();
-      if (!alive.current) return;
+      if (!alive.current || sequence !== generation.current) return;
       setData(r);
       setError(null);
     } catch (e: any) {
-      if (!alive.current) return;
+      if (!alive.current || sequence !== generation.current) return;
       setError(e?.message || "Something went wrong");
     } finally {
-      if (alive.current) {
+      if (alive.current && sequence === generation.current) {
+        pending.current = false;
         setLoading(false);
         setRefreshing(false);
+        if (queued.current) void run(true);
       }
     }
   }, []);
