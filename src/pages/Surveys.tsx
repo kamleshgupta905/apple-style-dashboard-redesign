@@ -302,6 +302,12 @@ export function Surveys() {
   return <AdminSurveys />;
 }
 
+type ZampliaStatus = {
+  state: "ready" | "unavailable" | "inactive";
+  lastSuccess?: number | null;
+  lastCount?: number | null;
+};
+
 function AdminSurveys() {
   const { can } = usePermissions();
   const [tab, setTab] = useState<"market" | "mine">("market");
@@ -310,14 +316,18 @@ function AdminSurveys() {
 
   const [staffLoginRequired, setStaffLoginRequired] = useState(false);
   const [tnbNotice, setTnbNotice] = useState("");
+  const [zamplia, setZamplia] = useState<ZampliaStatus | null>(null);
+  const nextMarketCheck = useRef(0);
   const seenTnb = useRef<string | null | undefined>(undefined);
   const market = useQuery(async () => {
     const [surveysRes, clientsRes] = await Promise.all([
-      api.get<{ data: any[]; supplier_view?: boolean; tnb?: { ok: boolean; http: number; count: number; expired: number; lastEnd?: string; revision?: string } }>("/zamplia"),
+      api.get<{ data: any[]; supplier_view?: boolean; zamplia?: ZampliaStatus; tnb?: { ok: boolean; http: number; count: number; expired: number; lastEnd?: string; revision?: string } }>("/zamplia"),
       api.get<{ data: Client[] }>("/clients").catch(() => ({ data: [] })),
     ]);
     setStaffLoginRequired(!!surveysRes.supplier_view);
     if (surveysRes.supplier_view) return [];
+    setZamplia(surveysRes.zamplia ?? null);
+    nextMarketCheck.current = Date.now() + (surveysRes.zamplia?.state === "ready" && surveysRes.zamplia.lastCount ? 55000 : 10000);
     const feed = surveysRes.tnb;
     seenTnb.current = feed?.revision ?? null;
     setTnbNotice(!feed ? "" : feed.ok ? (feed.expired && feed.lastEnd
@@ -361,9 +371,14 @@ function AdminSurveys() {
       return true;
     });
   }, []);
-  // Only reload the full marketplace when TNB's inventory actually changes.
+  // Recheck independent feeds even when the TNB revision stays unchanged.
   useQuery(async () => {
-    if (seenTnb.current === undefined || document.hidden) return null;
+    if (document.hidden || staffLoginRequired || market.loading || market.refreshing) return null;
+    if (market.error || Date.now() >= nextMarketCheck.current) {
+      await market.reload();
+      return null;
+    }
+    if (seenTnb.current === undefined) return null;
     const { data } = await api.get<{ data: { revision?: string } | null }>("/zamplia/tnb-status");
     if ((data?.revision ?? null) !== seenTnb.current) await market.reload();
     return null;
@@ -421,6 +436,13 @@ function AdminSurveys() {
           { value: "mine", label: "My studies", count: mine.data?.length },
         ]}
       />
+      {tab === "market" && !staffLoginRequired && !market.error && zamplia?.state === "unavailable" && (
+        <p role="status" className="mb-3 text-sm text-orange">
+          Zamplia didn’t return a valid survey list. Retrying automatically.
+          {zamplia.lastSuccess && zamplia.lastCount != null
+            ? ` Last verified count was ${zamplia.lastCount} at ${new Date(zamplia.lastSuccess * 1000).toLocaleTimeString()}.` : ""}
+        </p>
+      )}
       {tab === "market" && !staffLoginRequired && (market.error || tnbNotice) && (
         <p role="status" className="mb-3 text-sm text-ink-2">{market.error ? "Refresh failed. Showing the last available inventory." : tnbNotice}</p>
       )}
@@ -435,6 +457,7 @@ function AdminSurveys() {
           <Marketplace
             q={market}
             tnbNotice={tnbNotice}
+            zamplia={zamplia}
             registeredClients={clientsDir.data || []}
             onCloned={() => {
               mine.reload();
@@ -540,12 +563,14 @@ function ActionDropdown({
 /* ───────────── Marketplace ───────────── */
 function Marketplace({
   tnbNotice,
+  zamplia,
   q,
   registeredClients = [],
   onCloned,
 }: {
   q: ReturnType<typeof useQuery<NSurvey[]>>;
   tnbNotice: string;
+  zamplia: ZampliaStatus | null;
   registeredClients?: Client[];
   onCloned?: () => void;
 }) {
@@ -632,6 +657,8 @@ function Marketplace({
     return registeredClients.find((c) => (c.client_name || "").toLowerCase().trim() === low) || null;
   }, [client, registeredClients]);
 
+  const isZamplia = (name: string) => name.trim().toLowerCase() === "zamplia global";
+  const zampliaRetrying = zamplia?.state === "unavailable";
   const rows = useMemo(() => {
     const t = search.trim().toLowerCase();
     let r = list.filter(
@@ -789,9 +816,13 @@ function Marketplace({
         empty={
           client !== "all" && (clientSurveyCounts.get(client) || 0) === 0 ? (
             <EmptyState
-              title={`No live surveys from ${client}`}
+              title={isZamplia(client) && zampliaRetrying ? "Checking Zamplia again" : `No live surveys from ${client}`}
               message={
-                selectedClientRecord?.client_code === "TNB_GLOBAL"
+                isZamplia(client) && zampliaRetrying
+                  ? "Surveys will appear here when the feed recovers."
+                  : isZamplia(client) && zamplia?.state === "ready"
+                  ? "Zamplia returned an empty list. New surveys will appear automatically."
+                  : selectedClientRecord?.client_code === "TNB_GLOBAL"
                   ? tnbNotice || "TNB has no surveys available right now."
                   : selectedClientRecord?.feed_api_url?.includes("clientpartner.com")
                   ? "This client currently has a placeholder Feed API URL. Update its real Feed API URL and API key in Clients, or create a study in My studies."
@@ -815,7 +846,7 @@ function Marketplace({
                   <option value="all">All clients ({clients.length})</option>
                   {clients.map((c) => (
                     <option key={c} value={c}>
-                      {c} ({clientSurveyCounts.get(c) || 0})
+                      {c} ({isZamplia(c) && zampliaRetrying ? "Retrying" : clientSurveyCounts.get(c) || 0})
                     </option>
                   ))}
                 </Select>
