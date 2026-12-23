@@ -5435,6 +5435,11 @@ if ($normalizedRoute === 'clients' || str_starts_with($normalizedRoute, 'clients
         $s2sUrl = trim($body['s2sEndpoint'] ?? $body['s2s_callback_url'] ?? '');
         $masterUrl = trim($body['master_data_url'] ?? '');
         $token = trim($body['apiToken'] ?? $body['api_token'] ?? '');
+        if (strtoupper($cCode) === 'TNB_GLOBAL') {
+            $token = '';
+            $body['api_token'] = '';
+            unset($body['apiToken']);
+        }
         $secKey = trim($body['secretKey'] ?? $body['secret_key'] ?? '');
         $hashAlg = trim($body['hashAlgorithm'] ?? $body['hash_algorithm'] ?? 'sha3-256');
         $secEnabled = isset($body['security_enabled']) ? (int)$body['security_enabled'] : 1;
@@ -5497,7 +5502,8 @@ if ($normalizedRoute === 'clients' || str_starts_with($normalizedRoute, 'clients
                     if (array_key_exists('master_data_url', $body)) { $masterUrl = trim($body['master_data_url']); }
                     else if (empty($masterUrl) && !empty($curRow['master_data_url'])) { $masterUrl = $curRow['master_data_url']; }
 
-                    if (array_key_exists('apiToken', $body) || array_key_exists('api_token', $body)) { $token = trim($body['apiToken'] ?? $body['api_token']); }
+                    if (strtoupper($cCode) === 'TNB_GLOBAL') { $token = ''; }
+                    else if (array_key_exists('apiToken', $body) || array_key_exists('api_token', $body)) { $token = trim($body['apiToken'] ?? $body['api_token']); }
                     else if (empty($token) && !empty($curRow['api_token'])) { $token = $curRow['api_token']; }
 
                     if (array_key_exists('secretKey', $body) || array_key_exists('secret_key', $body)) { $secKey = trim($body['secretKey'] ?? $body['secret_key']); }
@@ -5539,6 +5545,10 @@ if ($normalizedRoute === 'clients' || str_starts_with($normalizedRoute, 'clients
         if (!is_array($cList)) $cList = [];
         if (!$savedClient) {
             $savedClient = array_merge($body, ['_id' => 'client_' . time(), 'client_code' => $cCode]);
+        }
+        if (strtoupper($cCode) === 'TNB_GLOBAL') {
+            $savedClient['api_token'] = '';
+            unset($savedClient['apiToken']);
         }
         $updatedInJson = false;
         foreach ($cList as &$item) {
@@ -5620,6 +5630,15 @@ if ($normalizedRoute === 'clients' || str_starts_with($normalizedRoute, 'clients
                 'security_enabled' => 0
             ]
         ];
+    }
+    if (is_array($cList)) {
+        foreach ($cList as &$cItem) {
+            if (is_array($cItem) && strtoupper(trim((string)($cItem['client_code'] ?? ''))) === 'TNB_GLOBAL') {
+                $cItem['api_token'] = '';
+                unset($cItem['apiToken']);
+            }
+        }
+        unset($cItem);
     }
     echo json_encode(['success' => true, 'data' => is_array($cList) ? $cList : []]);
     exit;
