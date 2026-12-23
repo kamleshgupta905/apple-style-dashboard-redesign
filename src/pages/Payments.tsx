@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Check, Download, Pause, Plus, Receipt, Trash2, X } from "lucide-react";
-import { api, type Payment, type Project, type Vendor } from "../lib/api";
+import { api, isVendorAccount, type Payment, type Project, type Vendor } from "../lib/api";
 import { useQuery } from "../lib/useQuery";
 import { useRealtime } from "../lib/useRealtime";
 import { fetchVendorOptions } from "../lib/data";
@@ -55,7 +55,7 @@ const normKey = (v?: string | number | null) => String(v ?? "").toLowerCase().tr
 export function Payments() {
   const { can, user } = usePermissions();
   const { toast, confirm } = useFeedback();
-  const isVendor = user?.role_id === 3 || user?.role_name === "Vendor" || user?.role_name?.toLowerCase().includes("vendor");
+  const isVendor = isVendorAccount(user) || !!user?.role_name?.toLowerCase().includes("vendor");
 
   const q = useQuery(() => api.get<PaymentsRes>("/payments"), [], { poll: 30000 });
   const vendorsQuery = useQuery(async () => (await api.get<{ data: Vendor[] }>("/manage/vendors")).data || [], []);

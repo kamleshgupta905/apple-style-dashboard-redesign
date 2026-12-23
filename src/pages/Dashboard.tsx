@@ -32,7 +32,7 @@ export function Dashboard({ userName }: { userName: string }) {
   const isVendor = isVendorAccount(user);
 
   const vendorsQuery = useQuery(async () => (await api.get<{ data: any[] }>("/vendors")).data || [], []);
-  const allotmentsQuery = useQuery(async () => (await api.get<{ data: any[] }>("/vendor/allotments")).data || [], []);
+  const allotmentsQuery = useQuery(async () => (await api.get<{ data: any[] }>("/vendor/allotments")).data || [], [], { retryMs: 10000 });
 
   // Real-time synchronization when allotments, studies, leads, or vendors update
   useRealtime(["smr_vendor_allotments", "smr_projects", "smr_leads", "smr_vendors"], () => {
@@ -44,14 +44,14 @@ export function Dashboard({ userName }: { userName: string }) {
   const uName = (user?.username || "").toLowerCase().trim();
   const rName = (user?.name || "").toLowerCase().trim();
   const uEmail = (user?.email || "").toLowerCase().trim();
-  const uVendorCode = (user?.vendor_code || user?.vendor_id || user?.supplier_id || "").toLowerCase().trim();
+  const uVendorCode = String(user?.vendor_code || user?.vendor_id || user?.supplier_id || "").toLowerCase().trim();
 
   // Matched vendor entity from vendors directory
   const matchedVendor = useMemo(() => {
     if (!isVendor) return null;
     const list = vendorsQuery.data || [];
     return list.find((v: any) => {
-      const vc = (v.vendor_code || "").toLowerCase().trim();
+      const vc = String(v.vendor_code || "").toLowerCase().trim();
       const vn = (v.vendor_name || "").toLowerCase().trim();
       const ve = (v.email || "").toLowerCase().trim();
       const vid = String(v.id || "").toLowerCase().trim();
@@ -68,11 +68,11 @@ export function Dashboard({ userName }: { userName: string }) {
   const vendorIdentifiers = useMemo(() => {
     const set = new Set<string>();
     if (uVendorCode) set.add(uVendorCode);
-    if (user?.vendor_code) set.add(user.vendor_code.toLowerCase().trim());
+    if (user?.vendor_code) set.add(String(user.vendor_code).toLowerCase().trim());
     if (user?.vendor_id) set.add(String(user.vendor_id).toLowerCase().trim());
-    if (user?.supplier_id) set.add(user.supplier_id.toLowerCase().trim());
+    if (user?.supplier_id) set.add(String(user.supplier_id).toLowerCase().trim());
     if (matchedVendor) {
-      if (matchedVendor.vendor_code) set.add(matchedVendor.vendor_code.toLowerCase().trim());
+      if (matchedVendor.vendor_code) set.add(String(matchedVendor.vendor_code).toLowerCase().trim());
       if (matchedVendor.vendor_name) set.add(matchedVendor.vendor_name.toLowerCase().trim());
       if (matchedVendor.id) set.add(String(matchedVendor.id).toLowerCase().trim());
     }
@@ -91,13 +91,14 @@ export function Dashboard({ userName }: { userName: string }) {
   const q = useQuery(
     async () => {
       const [a, u] = await Promise.all([
-        api.get<Analytics>("/dashboard/analytics"),
+        isVendor ? null : api.get<Analytics>("/dashboard/analytics"),
         api.get<{ data: Unified }>("/reports/unified"),
       ]);
       const leads = u.data?.leads ?? (await api.get<{ data: Lead[] }>("/leads", { limit: 250 })).data;
       return { a, u: u.data, leads: leads || [] };
     },
-    [],
+    [isVendor],
+    { retryMs: 10000 },
   );
 
   const d = q.data;
@@ -107,9 +108,9 @@ export function Dashboard({ userName }: { userName: string }) {
     const raw = d?.leads || [];
     if (!isVendor) return raw;
     return raw.filter((l: any) => {
-      const lvc = (l.vendor_code || "").toLowerCase().trim();
+      const lvc = String(l.vendor_code || "").toLowerCase().trim();
       const lvn = (l.vendor_name || "").toLowerCase().trim();
-      const lvid = (l.vendor_id || "").toLowerCase().trim();
+      const lvid = String(l.vendor_id || "").toLowerCase().trim();
       return vendorIdentifiers.has(lvc) || vendorIdentifiers.has(lvn) || vendorIdentifiers.has(lvid);
     });
   }, [d?.leads, isVendor, vendorIdentifiers]);
@@ -118,7 +119,7 @@ export function Dashboard({ userName }: { userName: string }) {
   const myAllots = useMemo(() => {
     if (!isVendor) return [];
     return (allotmentsQuery.data || []).filter((a: any) => {
-      const vid = (a.vendor_id || "").toLowerCase().trim();
+      const vid = String(a.vendor_id || "").toLowerCase().trim();
       const vname = (a.vendor_name || "").toLowerCase().trim();
       return vendorIdentifiers.has(vid) || vendorIdentifiers.has(vname);
     });
@@ -166,8 +167,6 @@ export function Dashboard({ userName }: { userName: string }) {
   const hour = new Date().getHours();
   const greet = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
 
-  if (q.error && !d) return <ErrorState message={q.error} onRetry={q.reset} />;
-
   const kpis = stats && (isVendor ? [
     { label: "My Inbound Clicks", value: stats.clicks, icon: MousePointerClick, tone: "text-purple bg-purple-soft", sub: "Panel traffic" },
     { label: "Delivered Completes", value: stats.completes, icon: Target, tone: "text-green bg-green-soft", sub: "Qualified completes" },
@@ -187,7 +186,7 @@ export function Dashboard({ userName }: { userName: string }) {
       }
       const devMap: Record<string, number> = {};
       vendorLeads.forEach((l: any) => {
-        const rawDev = (l.device || (l.user_agent?.toLowerCase().includes("mobi") ? "Mobiles" : "Desktops")).toLowerCase();
+        const rawDev = String(l.device || (String(l.user_agent || "").toLowerCase().includes("mobi") ? "Mobiles" : "Desktops")).toLowerCase();
         const norm = rawDev.includes("mobi") || rawDev.includes("phone")
           ? "Mobiles"
           : (rawDev.includes("tab") ? "Tablets" : "Desktops");
@@ -233,13 +232,19 @@ export function Dashboard({ userName }: { userName: string }) {
     return m;
   }, [d, isVendor, vendorLeads]);
 
+  // Keep every hook above these exits, including on an initial request failure.
+  if (q.error && !d) return <ErrorState message={q.error} onRetry={q.reset} />;
+  if (isVendor && allotmentsQuery.error && !allotmentsQuery.data) {
+    return <ErrorState message={allotmentsQuery.error} onRetry={allotmentsQuery.reset} />;
+  }
+
   return (
     <div>
       <PageHeader
-        title={`${greet}, ${userName.split(" ")[0]}`}
+        title={`${greet}, ${(userName || user?.username || "there").split(" ")[0]}`}
         subtitle={isVendor ? "Here's how your panel traffic and assigned studies are performing." : "Here's how your marketplace is performing right now."}
         actions={
-          <Button variant="secondary" icon={<RefreshCw size={15} className={q.refreshing ? "anim-spin" : ""} />} onClick={q.reload}>
+          <Button variant="secondary" icon={<RefreshCw size={15} className={q.refreshing ? "anim-spin" : ""} />} onClick={() => { q.reload(); allotmentsQuery.reload(); vendorsQuery.reload(); }}>
             Refresh
           </Button>
         }
@@ -248,7 +253,7 @@ export function Dashboard({ userName }: { userName: string }) {
       {!isVendor && d?.u?.projects?.some(p => num(p.unpriced_completes) > 0) && (
         <p role="status" className="mb-3 text-sm text-orange">Revenue and margin are partial. Some completes have no client rate. See Reports for details.</p>
       )}
-      {q.error && <p role="status" className="mb-3 text-sm text-orange">Showing the last successful update. {q.error}</p>}
+      {(q.error || (isVendor && allotmentsQuery.error)) && <p role="status" className="mb-3 text-sm text-orange">Showing the last successful update. {q.error || allotmentsQuery.error}</p>}
       {/* KPI row */}
       {can(PERMS.OVERVIEW_KPIS) && (
         <div className="stagger grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-4">

@@ -76,6 +76,7 @@ export function Reports() {
         }>("/reports/unified", { fromDate: from, toDate: to })
       ).data,
     [from, to],
+    { retryMs: 10000 },
   );
 
   useRealtime(["smr_leads", "smr_projects", "smr_vendors", "smr_vendor_allotments"], () => {
@@ -135,6 +136,7 @@ export function Reports() {
   const allotsQuery = useQuery(
     async () => (isVendor ? (await api.get<{ data: any[] }>("/vendor/allotments")).data || [] : []),
     [isVendor],
+    { retryMs: 10000 },
   );
 
   const scopedProjects = useMemo(() => {
@@ -698,6 +700,9 @@ export function Reports() {
   };
 
   if (q.error && !d) return <ErrorState message={q.error} onRetry={q.reset} />;
+  if (isVendor && allotsQuery.error && !allotsQuery.data) {
+    return <ErrorState message={allotsQuery.error} onRetry={allotsQuery.reset} />;
+  }
 
   const tiles =
     totals &&
@@ -750,7 +755,7 @@ export function Reports() {
       {!!totals?.unpriced && !isVendor && <p role="status" className="mb-3 text-sm text-orange">
         Revenue and margin are partial. {totals.unpriced} completed responses have no recorded client rate.
       </p>}
-      {q.error && <p role="status" className="mb-3 text-sm text-orange">Showing the last successful report. {q.error}</p>}
+      {(q.error || allotsQuery.error) && <p role="status" className="mb-3 text-sm text-orange">Showing the last successful report. {q.error || allotsQuery.error}</p>}
       <div className="stagger mb-5 grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-4">
         {(tiles || Array.from({ length: 4 }).map(() => null)).map((k, i) => (
           <Card key={i} hover className="p-4 sm:p-5">

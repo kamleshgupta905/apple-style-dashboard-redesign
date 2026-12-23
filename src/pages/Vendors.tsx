@@ -127,10 +127,10 @@ export function Vendors() {
     );
 
     (mv.data || []).forEach((v) => {
-      const code = v.vendor_code || v.vendor_id || String(v.id);
+      const code = String(v.vendor_code || v.vendor_id || v.id);
       if (code && !DUMMY_CODES.has(code)) {
         map.set(code, {
-          ...blank(code, v.name || v.vendor_name || code),
+          ...blank(code, String(v.name || v.vendor_name || code)),
           email: v.email,
           phone: v.phone,
           share: num(v.cpi_percentage ?? v.rev_share, 70),
@@ -263,7 +263,7 @@ export function Vendors() {
 
   const allots = useMemo(() => {
     const t = search.toLowerCase();
-    return (q.data?.allotments || []).filter((a) => !t || a.project_id.toLowerCase().includes(t) || a.vendor_id.toLowerCase().includes(t));
+    return (q.data?.allotments || []).filter((a) => !t || String(a.project_id ?? "").toLowerCase().includes(t) || String(a.vendor_id ?? "").toLowerCase().includes(t));
   }, [q.data, search]);
 
   if (q.error && !q.data) return <ErrorState message={q.error} onRetry={q.reset} />;

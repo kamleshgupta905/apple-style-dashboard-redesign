@@ -39,8 +39,8 @@ function VendorAssignedSurveys() {
   const [status, setStatus] = useState("all");
 
   const vendorsQuery = useQuery(async () => (await api.get<{ data: any[] }>("/vendors")).data || [], []);
-  const allotmentsQuery = useQuery(async () => (await api.get<{ data: any[] }>("/vendor/allotments")).data || [], []);
-  const outcomes = useQuery(async () => (await api.get<{ data: Lead[] }>("/leads", { limit: 500 })).data || [], []);
+  const allotmentsQuery = useQuery(async () => (await api.get<{ data: any[] }>("/vendor/allotments")).data || [], [], { retryMs: 10000 });
+  const outcomes = useQuery(async () => (await api.get<{ data: Lead[] }>("/leads", { limit: 500 })).data || [], [], { retryMs: 10000 });
   // Live Supabase Realtime for Vendor allotments, projects & leads
   useRealtime(["smr_projects", "smr_vendor_allotments", "smr_leads"], () => {
     allotmentsQuery.reload();
@@ -50,13 +50,13 @@ function VendorAssignedSurveys() {
   const uName = (user?.username || "").toLowerCase().trim();
   const rName = (user?.name || "").toLowerCase().trim();
   const email = (user?.email || "").toLowerCase().trim();
-  const uVendorCode = (user?.vendor_code || user?.vendor_id || user?.supplier_id || "").toLowerCase().trim();
+  const uVendorCode = String(user?.vendor_code || user?.vendor_id || user?.supplier_id || "").toLowerCase().trim();
 
   // Matched vendor entity from vendors directory
   const matchedVendor = useMemo(() => {
     const list = vendorsQuery.data || [];
     return list.find((v: any) => {
-      const vc = (v.vendor_code || "").toLowerCase().trim();
+      const vc = String(v.vendor_code || "").toLowerCase().trim();
       const vn = (v.vendor_name || "").toLowerCase().trim();
       const ve = (v.email || "").toLowerCase().trim();
       const vid = String(v.id || "").toLowerCase().trim();
@@ -73,11 +73,11 @@ function VendorAssignedSurveys() {
   const vendorIdentifiers = useMemo(() => {
     const set = new Set<string>();
     if (uVendorCode) set.add(uVendorCode);
-    if (user?.vendor_code) set.add(user.vendor_code.toLowerCase().trim());
+    if (user?.vendor_code) set.add(String(user.vendor_code).toLowerCase().trim());
     if (user?.vendor_id) set.add(String(user.vendor_id).toLowerCase().trim());
-    if (user?.supplier_id) set.add(user.supplier_id.toLowerCase().trim());
+    if (user?.supplier_id) set.add(String(user.supplier_id).toLowerCase().trim());
     if (matchedVendor) {
-      if (matchedVendor.vendor_code) set.add(matchedVendor.vendor_code.toLowerCase().trim());
+      if (matchedVendor.vendor_code) set.add(String(matchedVendor.vendor_code).toLowerCase().trim());
       if (matchedVendor.vendor_name) set.add(matchedVendor.vendor_name.toLowerCase().trim());
       if (matchedVendor.id) set.add(String(matchedVendor.id).toLowerCase().trim());
     }
@@ -96,7 +96,7 @@ function VendorAssignedSurveys() {
   // Filter allotments specifically provided to this vendor
   const myAllotments = useMemo(() => {
     return (allotmentsQuery.data || []).filter((a: any) => {
-      const vid = (a.vendor_id || "").toLowerCase().trim();
+      const vid = String(a.vendor_id || "").toLowerCase().trim();
       const vname = (a.vendor_name || "").toLowerCase().trim();
       return vendorIdentifiers.has(vid) || vendorIdentifiers.has(vname);
     });
@@ -139,6 +139,10 @@ function VendorAssignedSurveys() {
         return true;
       });
   }, [myAllotments, search, status, activeVendorCode, outcomes.data]);
+
+  if (allotmentsQuery.error && !allotmentsQuery.data) {
+    return <ErrorState message={allotmentsQuery.error} onRetry={allotmentsQuery.reset} />;
+  }
 
   const cols: Column<any>[] = [
     {
@@ -254,6 +258,9 @@ function VendorAssignedSurveys() {
         }
       />
 
+      {(allotmentsQuery.error || outcomes.error) && <p role="status" className="mb-3 text-sm text-orange">
+        {allotmentsQuery.error || outcomes.error} Retrying automatically.
+      </p>}
       <DataTable
         columns={cols}
         rows={rows}

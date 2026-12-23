@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 /** Minimal data hook: loads on mount, supports reload + optional polling. */
-export function useQuery<T>(fn: () => Promise<T>, deps: unknown[] = [], opts: { poll?: number } = {}) {
+export function useQuery<T>(fn: () => Promise<T>, deps: unknown[] = [], opts: { poll?: number; retryMs?: number } = {}) {
   const [data, setData] = useState<T | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -55,6 +55,19 @@ export function useQuery<T>(fn: () => Promise<T>, deps: unknown[] = [], opts: { 
     const t = setInterval(() => run(true), opts.poll);
     return () => clearInterval(t);
   }, [opts.poll, run]);
+
+  useEffect(() => {
+    if (!opts.retryMs || !error || loading || refreshing || opts.poll) return;
+    const retry = () => { if (!document.hidden && !pending.current) void run(true); };
+    const timer = window.setInterval(retry, opts.retryMs);
+    window.addEventListener("online", retry);
+    document.addEventListener("visibilitychange", retry);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("online", retry);
+      document.removeEventListener("visibilitychange", retry);
+    };
+  }, [error, loading, refreshing, opts.retryMs, opts.poll, run]);
 
   return { data, loading, refreshing, error, reload: () => run(true), reset: () => run(false), setData };
 }

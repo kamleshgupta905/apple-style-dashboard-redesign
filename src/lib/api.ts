@@ -373,11 +373,11 @@ export function deliveredCount(allot: Allotment, leads: Lead[]) {
 function normalizeLeadRow(l: any) {
   return {
     ...l,
-    vendor_code: l.vendor_code || l.vendor || l.vendor_id || "Direct",
-    vendor_name: l.vendor_name || l.vendor_code || l.vendor || "Direct",
+    vendor_code: String(l.vendor_code || l.vendor || l.vendor_id || "Direct"),
+    vendor_name: String(l.vendor_name || l.vendor_code || l.vendor || "Direct"),
     ip_address: l.ip_address || l.ip || "—",
     country: l.country || "—",
-    device: l.device || "Desktop",
+    device: String(l.device || "Desktop"),
     browser: l.browser || "—",
     os: l.os || "—",
     reason: l.reason || "",

@@ -49,6 +49,8 @@ function useRecordAccess(scope: Scope) {
   return can(scope === "vendor" ? PERMS.VENDORS_COMPLIANCE : PERMS.CLIENTS_EDIT);
 }
 
+function records(scope: Scope, id: number, extra: `&file=${string}`): Promise<Blob>;
+function records(scope: Scope, id: number, extra: "" | "&summary=1" | "&access=1", body?: FormData): Promise<Entry[]>;
 async function records(scope: Scope, id: number, extra = "", body?: FormData) {
   const response = await fetch("/api/index.php?route=compliance&scope=" + scope + "&id=" + id + extra, {
     method: body ? "POST" : "GET", body, cache: "no-store",
@@ -59,7 +61,11 @@ async function records(scope: Scope, id: number, extra = "", body?: FormData) {
     throw new Error(error?.message || "Couldn’t open the records. Try again.");
   }
   if (extra.startsWith("&file=")) return response.blob();
-  return response.json();
+  const data = await response.json();
+  if (!Array.isArray(data) || data.some(row => !row || typeof row !== "object" || Array.isArray(row))) {
+    throw new Error("Couldn’t read the records. Try again.");
+  }
+  return data;
 }
 
 export function useRecords(scope: Scope, profile: unknown, id?: number | string) {
@@ -147,7 +153,7 @@ export function RecordFields({ form }: { form: ReturnType<typeof useRecords> }) 
   const verified = Object.values(rows).filter(r => r.status === "verified" && !expired(r)).length;
   async function download(item: string) {
     try {
-      const file: Blob = await records(scope, owner, "&file=" + item);
+      const file: Blob = await records(scope, owner, `&file=${item}`);
       const link = document.createElement("a");
       link.href = URL.createObjectURL(file);
       link.download = item + "." + file.type.split("/")[1];

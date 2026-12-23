@@ -33,6 +33,7 @@ jobs:
       - name: Check frontend and PHP
         run: |
           npm run lint
+          node scripts/verify-hooks.mjs
           php -l public/index.php
           php scripts/verify-tnb.php
           php scripts/verify-zamplia.php

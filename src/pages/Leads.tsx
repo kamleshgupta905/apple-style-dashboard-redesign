@@ -40,12 +40,12 @@ export function Leads() {
   const uName = (user?.username || "").toLowerCase().trim();
   const rName = (user?.name || "").toLowerCase().trim();
   const uEmail = (user?.email || "").toLowerCase().trim();
-  const uVendorCode = (user?.vendor_code || user?.vendor_id || user?.supplier_id || "").toLowerCase().trim();
+  const uVendorCode = String(user?.vendor_code || user?.vendor_id || user?.supplier_id || "").toLowerCase().trim();
 
   const matchedVendor = useMemo(() => {
     if (!isVendor) return null;
     return (vendorsQuery.data || []).find((v: any) => {
-      const vc = (v.vendor_code || v.vendor_id || "").toLowerCase().trim();
+      const vc = String(v.vendor_code || v.vendor_id || "").toLowerCase().trim();
       const vn = (v.vendor_name || v.name || "").toLowerCase().trim();
       const ve = (v.email || "").toLowerCase().trim();
       const vid = String(v.id || "").toLowerCase().trim();
@@ -61,11 +61,11 @@ export function Leads() {
   const vendorIdentifiers = useMemo(() => {
     const set = new Set<string>();
     if (uVendorCode) set.add(uVendorCode);
-    if (user?.vendor_code) set.add(user.vendor_code.toLowerCase().trim());
+    if (user?.vendor_code) set.add(String(user.vendor_code).toLowerCase().trim());
     if (user?.vendor_id) set.add(String(user.vendor_id).toLowerCase().trim());
-    if (user?.supplier_id) set.add(user.supplier_id.toLowerCase().trim());
+    if (user?.supplier_id) set.add(String(user.supplier_id).toLowerCase().trim());
     if (matchedVendor) {
-      if (matchedVendor.vendor_code) set.add(matchedVendor.vendor_code.toLowerCase().trim());
+      if (matchedVendor.vendor_code) set.add(String(matchedVendor.vendor_code).toLowerCase().trim());
       if (matchedVendor.vendor_id) set.add(String(matchedVendor.vendor_id).toLowerCase().trim());
       if (matchedVendor.vendor_name) set.add(matchedVendor.vendor_name.toLowerCase().trim());
       if (matchedVendor.name) set.add(matchedVendor.name.toLowerCase().trim());
@@ -106,9 +106,9 @@ export function Leads() {
     if (!isVendor) return raw;
     if (vendorsQuery.loading && !vendorsQuery.data) return [];
     return raw.filter((l: any) => {
-      const lvc = (l.vendor_code || "").toLowerCase().trim();
+      const lvc = String(l.vendor_code || "").toLowerCase().trim();
       const lvn = (l.vendor_name || "").toLowerCase().trim();
-      const lvid = (l.vendor_id || "").toLowerCase().trim();
+      const lvid = String(l.vendor_id || "").toLowerCase().trim();
       return (
         (lvc && vendorIdentifiers.has(lvc)) ||
         (lvn && vendorIdentifiers.has(lvn)) ||
@@ -126,11 +126,9 @@ export function Leads() {
       (l) =>
         (status === "all" || l.status === status) &&
         (isVendor || vendor === "all" || l.vendor_code === vendor) &&
-        (!t || [l.uid, l.ip_address, l.project_id, l.project_name, l.country, isVendor ? "" : l.client_name].some((x) => (x || "").toLowerCase().includes(t))),
+        (!t || [l.uid, l.ip_address, l.project_id, l.project_name, l.country, isVendor ? "" : l.client_name].some((x) => String(x ?? "").toLowerCase().includes(t))),
     );
   }, [filteredLeads, search, status, vendor, isVendor]);
-
-  if (q.error && !q.data) return <ErrorState message={q.error} onRetry={q.reset} />;
 
   const s = q.data?.summary;
   const cols: Column<Lead>[] = [
@@ -172,6 +170,8 @@ export function Leads() {
       { label: "Conversion (IR)", value: conv, suffix: "%", tone: "text-accent" },
     ];
   }, [isVendor, s, filteredLeads]);
+
+  if (q.error && !q.data) return <ErrorState message={q.error} onRetry={q.reset} />;
 
   const counts = (bucket: string) => {
     return filteredLeads.filter((l) => {
@@ -217,6 +217,7 @@ export function Leads() {
         }
       />
 
+      {q.error && <p role="status" className="mb-3 text-sm text-orange">Showing the last successful update. {q.error}</p>}
       <div className="stagger mb-5 grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-4">
         {tiles.map((t) => (
           <Card key={t.label} className="p-4 sm:p-5">
