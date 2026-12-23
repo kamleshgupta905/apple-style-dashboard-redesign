@@ -3532,13 +3532,30 @@ function fetchAllMarketplaceSurveys(bool $forceRefresh = false): array {
     return ['merged' => $merged, 'clientCounts' => $clientCounts, 'tnb' => $tnb];
 }
 
-if ($normalizedRoute === 'zamplia/tnb-status') {
+if (in_array($normalizedRoute, ['zamplia/tnb-status', 'zamplia/tnb-history'], true)) {
+    header('Cache-Control: private, no-store');
+    $history = $normalizedRoute === 'zamplia/tnb-history';
+    if ($history && !vmhStaffInventory()) {
+        http_response_code(403);
+        echo json_encode(['success' => false, 'message' => 'Sign in with a staff account to view study history.']);
+        exit;
+    }
     $status = null;
+    $rows = [];
     foreach (getActiveClientsForMarketplace() as $client) {
         if (strtoupper(trim($client['client_code'] ?? '')) === 'TNB_GLOBAL') {
-            tnbFeed($client, false, $status);
+            $rows = tnbFeed($client, false, $status);
             break;
         }
+    }
+    if ($history) {
+        $status = [
+            'status' => $status,
+            'current' => !empty($status['ok']) ? array_map(static fn($r) => [
+                'id' => $r['survey_id'], 'name' => $r['survey_name'],
+            ], $rows) : [],
+            'history' => tnbHistory(max(0, (int)($_GET['before'] ?? 0))),
+        ];
     }
     echo json_encode(['success' => true, 'data' => $status]);
     exit;
