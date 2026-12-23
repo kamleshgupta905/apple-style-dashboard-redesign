@@ -1,3 +1,4 @@
+import { studyHolds } from "../lib/api";
 import { assignedProjectId, marketRef, publicStudyId, vmhRef } from "../lib/study";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { CheckCircle2, AlertTriangle, RefreshCw, ArrowRight, Laptop, Smartphone, Tablet } from "lucide-react";
@@ -137,7 +138,7 @@ function SurveySession() {
           return;
         }
       } catch (e) {
-        console.warn("Partner key lookup fallback:", e);
+        if (isAccessKey32(rawVidOrKey)) { setStatus("unavailable"); return; }
       }
       if (!active.current) return;
       setVid(canonicalVid);
@@ -146,6 +147,7 @@ function SurveySession() {
       try {
         const ref = await publicStudyId(pid);
         if (!active.current) return;
+        if ((await studyHolds([{ ref, vendor: canonicalVid }]))[0]) { setStatus("unavailable"); return; }
         setPublicId(ref);
         const studyId = marketRef(ref) ? ref : await assignedProjectId(pid);
         if (!studyId) { setStatus("unavailable"); return; }
@@ -336,13 +338,20 @@ function SurveySession() {
     }
     if (!active.current) return;
 
-    redirectTimer.current = window.setTimeout(() => {
+    redirectTimer.current = window.setTimeout(async () => {
+      if (!marketRef(internalId.current)) {
+        try {
+          const ref = await publicStudyId(internalId.current || pid);
+          if ((await studyHolds([{ ref, vendor: vid }]))[0]) { setStatus("unavailable"); return; }
+        } catch { setStatus("unavailable"); return; }
+      }
+      if (!active.current) return;
       setRedirectCountdown(0);
       if (marketRef(internalId.current)) {
         const form = document.createElement("form");
         form.method = "POST";
         form.action = resolved;
-        for (const [name, value] of Object.entries({ pid: internalId.current, uid, accepted: "1", adult: "1" })) {
+        for (const [name, value] of Object.entries({ pid: internalId.current, uid, vendor: vid, accepted: "1", adult: "1" })) {
           const input = document.createElement("input");
           Object.assign(input, { type: "hidden", name, value });
           form.appendChild(input);

@@ -49,6 +49,18 @@ function useRoute() {
     const query = raw.includes("?") ? raw.split("?")[1] : window.location.search.replace(/^\?/, "");
     const params = new URLSearchParams(query);
 
+    // Remove credentials from legacy documentation links before rendering.
+    if (["api-docs", "hashing-guide", "s2s-guide", "vendor-feed", "feed"].includes(h)) {
+      const url = new URL(window.location.href);
+      for (const source of [url.searchParams, params]) {
+        for (const name of [...source.keys()]) {
+          if (/^(key|access[_-]?key|api[_-]?key)$/i.test(name) || /^[a-f0-9]{32}$/i.test(source.get(name) || "")) source.delete(name);
+        }
+      }
+      url.hash = "/" + h + (raw.includes("?") && params.size ? "?" + params : "");
+      if (url.href !== window.location.href) history.replaceState(history.state, "", url);
+    }
+
     // If route is "security", disambiguate:
     // If it has respondent parameters (uid, status, vid, rid), treat as respondent callback
     // Otherwise (e.g. #/security or clicked from sidebar), it is the Admin "Security & Fraud Gate" module

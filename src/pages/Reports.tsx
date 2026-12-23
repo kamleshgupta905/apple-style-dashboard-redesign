@@ -29,7 +29,7 @@ import {
   StatusBadge,
   type Column,
 } from "../components/ui";
-import { BarList, Columns } from "../components/charts";
+import { BarList } from "../components/charts";
 import { cn } from "../utils/cn";
 
 type Tab = "projects" | "clients" | "vendors";
@@ -121,7 +121,7 @@ export function Reports() {
     });
   }, [d?.leads, isVendor, vendorIdentifiers]);
 
-  const scopedVendors = useMemo(() => {
+  const matchingVendors = useMemo(() => {
     const all = d?.vendors || [];
     if (!isVendor) return all;
     return all.filter((v) => {
@@ -181,7 +181,7 @@ export function Reports() {
       .map((a: any) => {
         const pid = String(a.project_id);
         const pLeads = scopedLeads.filter((l) => String(l.project_id) === pid);
-        const completes = pLeads.filter((l) => isCompleteSt(l.status)).length || (!from && !to ? num(a.complete_count) : 0);
+        const completes = Math.max(pLeads.filter((l) => isCompleteSt(l.status)).length, !from && !to ? num(a.complete_count) : 0);
         const clicks = Math.max(pLeads.length, completes);
         const terminates = pLeads.filter((l) => isTerminateSt(l.status)).length;
         const overquota = pLeads.filter((l) => isOverquotaSt(l.status)).length;
@@ -206,6 +206,31 @@ export function Reports() {
     return [...matchedFromProjects, ...extraFromAllots];
   }, [d?.projects, isVendor, allotsQuery.data, vendorIdentifiers, scopedLeads, from, to]);
 
+  const scopedVendors = useMemo(() => {
+    if (!isVendor) return matchingVendors;
+    return matchingVendors.map(v => {
+      const vendor = normKey(v.vendor_code || v.vendor_id);
+      const leads = scopedLeads.filter(l => normKey(l.vendor_code) === vendor || normKey(l.vendor_name) === normKey(v.vendor_name));
+      const assignments = (allotsQuery.data || []).filter(a => normKey(a.vendor_id) === vendor);
+      const completed = leads.filter(l => isCompleteSt(l.status));
+      const byStudy = new Map<string, number>();
+      for (const l of completed) byStudy.set(l.project_id, (byStudy.get(l.project_id) || 0) + 1);
+      let payout = 0;
+      for (const a of assignments) {
+        const count = Math.max(byStudy.get(a.project_id) || 0, from || to ? 0 : num(a.complete_count));
+        byStudy.set(a.project_id, count);
+        payout += count * num(a.vendor_cpi);
+      }
+      const completes = [...byStudy.values()].reduce((sum, count) => sum + count, 0);
+      const clicks = Math.max(leads.length, completes);
+      return { ...v, vendor_id: v.vendor_code, assigned_projects: assignments.length,
+        total_clicks: clicks, total_completes: completes, total_payout: payout,
+        total_terminates: leads.filter(l => isTerminateSt(l.status)).length,
+        security_terminates: leads.filter(l => isSecuritySt(l.status)).length,
+        conversion_rate: clicks ? 100 * completes / clicks : 0 };
+    });
+  }, [matchingVendors, scopedLeads, allotsQuery.data, isVendor, from, to]);
+
   const scopedClients = useMemo(() => (isVendor ? [] : d?.clients || []), [d?.clients, isVendor]);
 
   const totals = useMemo(() => {
@@ -217,6 +242,7 @@ export function Reports() {
       payout,
       margin: revenue - payout,
       marginPct: revenue ? ((revenue - payout) / revenue) * 100 : 0,
+      unpriced: scopedProjects.reduce((s, p) => s + num(p.unpriced_completes), 0),
       completes: scopedProjects.reduce((s, p) => s + num(p.total_completes), 0),
     };
   }, [d, scopedProjects, scopedVendors]);
@@ -237,7 +263,6 @@ export function Reports() {
     );
   }, [drill, drillSearch]);
 
-  if (q.error && !d) return <ErrorState message={q.error} onRetry={q.reset} />;
 
   const matchMetric = (status: string | undefined, metric: DrillMetric) => {
     if (metric === "clicks") return true;
@@ -672,6 +697,8 @@ export function Reports() {
       );
   };
 
+  if (q.error && !d) return <ErrorState message={q.error} onRetry={q.reset} />;
+
   const tiles =
     totals &&
     (isVendor
@@ -690,7 +717,6 @@ export function Reports() {
 
   const topClients = [...scopedClients]
     .sort((a, b) => num(b.total_clicks) - num(a.total_clicks))
-    .filter((c) => num(c.total_clicks) > 0)
     .slice(0, 5);
   const topProjects = [...scopedProjects].sort((a, b) => num(b.total_clicks) - num(a.total_clicks)).slice(0, 6);
 
@@ -721,6 +747,10 @@ export function Reports() {
         }
       />
 
+      {!!totals?.unpriced && !isVendor && <p role="status" className="mb-3 text-sm text-orange">
+        Revenue and margin are partial. {totals.unpriced} completed responses have no recorded client rate.
+      </p>}
+      {q.error && <p role="status" className="mb-3 text-sm text-orange">Showing the last successful report. {q.error}</p>}
       <div className="stagger mb-5 grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-4">
         {(tiles || Array.from({ length: 4 }).map(() => null)).map((k, i) => (
           <Card key={i} hover className="p-4 sm:p-5">
@@ -743,7 +773,7 @@ export function Reports() {
           <Card className="anim-fade-up p-5 sm:p-6">
             <p className="mb-4 text-[15px] font-semibold">Clicks by study</p>
             {topProjects.length ? (
-              <Columns data={topProjects.map((p) => ({ label: String(p.project_id).slice(-6), value: num(p.total_clicks) }))} />
+              <BarList items={topProjects.map(p => ({ label: String(p.project_id), value: num(p.total_clicks) }))} />
             ) : (
               <p className="py-8 text-center text-[14px] text-ink-3">No data</p>
             )}

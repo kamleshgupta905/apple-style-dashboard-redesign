@@ -2,11 +2,7 @@ import { useEffect, useState } from "react";
 import { ArrowRight, Check, Code2, Copy, ExternalLink, KeyRound, RefreshCw } from "lucide-react";
 import { supabase } from "../lib/supabase";
 import { UID_TAGS } from "../lib/data";
-import {
-  generateAccessKey32,
-  getVendorAccessKey,
-  saveVendorApiKeyOverride,
-} from "../lib/partnerKey";
+import { api } from "../lib/api";
 import { Badge, Button, CopyButton, Field, Input, Modal, Segmented } from "./ui";
 import { useFeedback } from "./feedback";
 
@@ -24,7 +20,7 @@ export function VendorIntegrationModal({
   const [busy, setBusy] = useState(false);
   const [rotatingKey, setRotatingKey] = useState(false);
   const [copiedSpec, setCopiedSpec] = useState(false);
-  const [credential, setCredential] = useState({ code: "", key: "" });
+  const [copying, setCopying] = useState(false);
 
   // Callbacks state
   const [cbComplete, setCbComplete] = useState("");
@@ -35,9 +31,6 @@ export function VendorIntegrationModal({
   const vCode = vendor?.code || vendor?.vendor_code || "";
   const vName = vendor?.name || vendor?.vendor_name || vCode;
 
-  const accessKey = credential.code === vCode ? credential.key : "";
-
-  // Load existing callback URLs + 32-char Partner Access Key
   useEffect(() => {
     let active = true;
     if (!vCode) return;
@@ -55,12 +48,6 @@ export function VendorIntegrationModal({
         setCbSecurity(data.callback_security || "");
       });
 
-    getVendorAccessKey(vCode)
-      .then((key) => {
-        if (active) setCredential({ code: vCode, key });
-      })
-      .catch(() => {});
-
     return () => {
       active = false;
     };
@@ -73,53 +60,57 @@ export function VendorIntegrationModal({
       ? window.location.origin
       : "https://api.vmhgroupsmr.com";
   const localOrigin = typeof window !== "undefined" ? window.location.origin : "https://api.vmhgroupsmr.com";
-  const effectiveKey = accessKey;
   const routerUrl = `${publicOrigin}/#/router?vid=${encodeURIComponent(vCode)}&uid=[RESPONDENT_ID]`;
   const testRouterUrl = `${localOrigin}/#/router?vid=${encodeURIComponent(vCode)}&uid=TEST_USER_${Date.now().toString().slice(-4)}`;
   const campaignTemplate = `${publicOrigin}/#/prescreener?pid=[STUDY_ID]&vid=${encodeURIComponent(vCode)}&uid=[RESPONDENT_ID]`;
-  const feedUrl = `${publicOrigin}/#/vendor-feed?key=${encodeURIComponent(effectiveKey)}`;
+  const feedUrl = `${publicOrigin}/#/vendor-feed`;
   const supplyEndpointUrl = `${publicOrigin}/api/supply/projects`;
-  const supplyDocUrl = `${publicOrigin}/#/api-docs?key=${encodeURIComponent(effectiveKey)}`;
-  const hashingDocUrl = `${publicOrigin}/#/hashing-guide?key=${encodeURIComponent(effectiveKey)}`;
-  const s2sDocUrl = `${publicOrigin}/#/s2s-guide?key=${encodeURIComponent(effectiveKey)}`;
+  const supplyDocUrl = `${publicOrigin}/#/api-docs`;
+  const hashingDocUrl = `${publicOrigin}/#/hashing-guide`;
+  const s2sDocUrl = `${publicOrigin}/#/s2s-guide`;
 
   const copyVendorOnboardingSpec = async () => {
-    if (!accessKey || rotatingKey) return;
-    const text = [
-      `VMH GROUP | Partner ID ${vCode}`,
-      `GET ${supplyEndpointUrl}`,
-      `access-key: ${accessKey}`,
-      "Accept: application/json",
-      "",
-      "Send the access-key header from your server. Keep the key private.",
-      "A successful response contains total and surveys. A total of 0 means no live assignments are available.",
-      "Use each survey's entry_link. Replace [RESPONDENT_ID] with a unique URL-encoded respondent ID.",
-      `Single survey: GET ${supplyEndpointUrl}/{survey_id}`,
-      `OpenAPI JSON: ${publicOrigin}/api/supply/openapi.json`,
-      `Universal router: ${routerUrl}`,
-      "",
-      "Browser links for your team",
-      `Feed preview: ${feedUrl}`,
-      `API guide: ${publicOrigin}/#/api-docs`,
-      `Redirect signing: ${publicOrigin}/#/hashing-guide`,
-      `S2S and return URLs: ${publicOrigin}/#/s2s-guide`,
-      "",
-      "Please send your return URLs with [UID] for Complete (10), Terminate (20), Overquota (30) and optionally Security (40).",
-    ].join("\n");
+    if (copying || rotatingKey || !vCode) return;
+    setCopying(true);
     try {
+      const { accessKey } = await api.post<{accessKey: string}>("/partner/credential", { code: vCode, action: "copy" });
+      if (!/^[0-9a-f]{32}$/i.test(accessKey)) throw new Error("Partner key unavailable.");
+      const text = [
+        `VMH GROUP | Partner ID ${vCode}`,
+        `GET ${supplyEndpointUrl}`,
+        `access-key: ${accessKey}`,
+        "Accept: application/json",
+        "",
+        "Send the access-key header from your server. Keep the key private.",
+        "A successful response contains total and surveys. A total of 0 means no live assignments are available.",
+        "Use each survey's entry_link. Replace [RESPONDENT_ID] with a unique URL-encoded respondent ID.",
+        `Single survey: GET ${supplyEndpointUrl}/{survey_id}`,
+        `OpenAPI JSON: ${publicOrigin}/api/supply/openapi.json`,
+        `Universal router: ${routerUrl}`,
+        "",
+        "Browser links for your team",
+        `Feed preview: ${feedUrl}`,
+        `API guide: ${publicOrigin}/#/api-docs`,
+        `Redirect signing: ${publicOrigin}/#/hashing-guide`,
+        `S2S and return URLs: ${publicOrigin}/#/s2s-guide`,
+        "",
+        "Please send your return URLs with [UID] for Complete (10), Terminate (20), Overquota (30) and optionally Security (40).",
+      ].join("\n");
       await navigator.clipboard.writeText(text);
       setCopiedSpec(true);
       toast("Partner spec copied. Share it privately.");
       setTimeout(() => setCopiedSpec(false), 2500);
-    } catch {
-      toast("Copy failed. Allow clipboard access and try again.");
+    } catch (err: any) {
+      toast(err?.message || "Unable to copy the partner spec.", "error");
+    } finally {
+      setCopying(false);
     }
   };
 
   const rotateAccessKey = async () => {
     const ok = await confirm({
       title: "Regenerate Partner Access Key?",
-      message: `${vName} will immediately need the new 32-character access-key for API calls and entry links.`,
+      message: `${vName} will immediately need the new access key for API calls.`,
       confirmLabel: "Regenerate Key",
       danger: true,
     });
@@ -127,9 +118,7 @@ export function VendorIntegrationModal({
 
     setRotatingKey(true);
     try {
-      const nextKey = generateAccessKey32();
-      await saveVendorApiKeyOverride(vCode, nextKey);
-      setCredential({ code: vCode, key: nextKey });
+      await api.post("/partner/credential", { code: vCode, action: "rotate" });
       toast(`New 32-char Access Key issued for ${vName}`);
     } catch (e: any) {
       toast(e?.message || "Failed to regenerate access key", "error");
@@ -175,7 +164,7 @@ export function VendorIntegrationModal({
             size="sm"
             variant="secondary"
             icon={copiedSpec ? <Check size={14} /> : <Copy size={14} />}
-            disabled={!accessKey || rotatingKey}
+            disabled={copying || rotatingKey || !vCode}
             onClick={copyVendorOnboardingSpec}
           >
             {copiedSpec ? "Copied!" : "Copy Full Partner Spec"}
@@ -351,16 +340,11 @@ export function VendorIntegrationModal({
                 <Badge tone="blue">Header: access-key</Badge>
               </div>
               <div className="flex items-center gap-2">
-                <input
-                  readOnly
-                  value={accessKey || "Generating 32-char key..."}
-                  className="flex-1 rounded-xl border border-line bg-surface px-3 py-2.5 font-mono text-[13px] font-semibold text-ink select-all focus:outline-none"
-                />
-                {accessKey && <CopyButton text={effectiveKey} label="Copy Key" />}
+                <span className="flex-1 text-xs text-ink-2">The key is included only when you copy the full partner spec.</span>
                 <Button
                   size="sm"
                   variant="secondary"
-                  loading={rotatingKey}
+                  loading={rotatingKey} disabled={copying}
                   icon={<RefreshCw size={13} />}
                   onClick={rotateAccessKey}
                   title="Issue a fresh random 32-char key"

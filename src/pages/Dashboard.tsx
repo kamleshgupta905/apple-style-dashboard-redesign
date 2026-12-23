@@ -244,6 +244,10 @@ export function Dashboard({ userName }: { userName: string }) {
         }
       />
 
+      {!isVendor && d?.u?.projects?.some(p => num(p.unpriced_completes) > 0) && (
+        <p role="status" className="mb-3 text-sm text-orange">Revenue and margin are partial. Some completes have no client rate. See Reports for details.</p>
+      )}
+      {q.error && <p role="status" className="mb-3 text-sm text-orange">Showing the last successful update. {q.error}</p>}
       {/* KPI row */}
       {can(PERMS.OVERVIEW_KPIS) && (
         <div className="stagger grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-4">
@@ -363,7 +367,7 @@ export function Dashboard({ userName }: { userName: string }) {
               <Card className="anim-fade-up p-5 sm:p-6" style={{ animationDelay: "260ms" }}>
                 <SectionTitle
                   title="My assigned studies"
-                  hint={`${myAllots.length} active study allocation${myAllots.length === 1 ? "" : "s"}`}
+                  hint={`${myAllots.length} study allocation${myAllots.length === 1 ? "" : "s"}`}
                   action={
                     myAllots.length > 0 ? (
                       <a href="#/surveys" className="text-[12px] font-medium text-accent hover:underline flex items-center gap-1">
@@ -406,6 +410,7 @@ export function Dashboard({ userName }: { userName: string }) {
                           <div className="flex gap-1.5">
                             <Button
                               size="sm"
+                              disabled={!/^(live|active)$/i.test(a.status || "Active")}
                               variant="secondary"
                               className="!h-7 !text-[11px] flex-1"
                               icon={<Copy size={11} />}
@@ -418,6 +423,7 @@ export function Dashboard({ userName }: { userName: string }) {
                             </Button>
                             <Button
                               size="sm"
+                              disabled={!/^(live|active)$/i.test(a.status || "Active")}
                               variant="ghost"
                               className="!h-7 !text-[11px]"
                               icon={<ExternalLink size={11} />}

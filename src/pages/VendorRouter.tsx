@@ -149,7 +149,7 @@ export function VendorRouter() {
             </p>
 
             <div className="w-full bg-slate-50 rounded-xl border border-slate-200 p-3.5 text-left text-xs font-mono space-y-1">
-              <div className="text-slate-500 text-[11px]">Partner: <span className="text-slate-800 font-semibold">{vendorName || resolvedVid || vidOrKey}</span></div>
+              <div className="text-slate-500 text-[11px]">Partner: <span className="text-slate-800 font-semibold">{vendorName || resolvedVid || "VMH GROUP"}</span></div>
               <div className="text-slate-500 text-[11px]">Session ID: <span className="text-slate-800">{uid}</span></div>
             </div>
           </div>
@@ -170,7 +170,7 @@ export function VendorRouter() {
               No Active Surveys Assigned
             </h2>
             <p className="text-xs text-slate-600 max-w-md leading-relaxed mb-6">
-              Your partner account (<strong>{vendorName || resolvedVid || vidOrKey}</strong>) is connected to the router. However, there are currently no live studies allocated to this partner key.
+              Your partner account (<strong>{vendorName || resolvedVid || "VMH GROUP"}</strong>) is connected to the router. However, there are currently no live studies allocated to this partner key.
             </p>
 
             <div className="w-full bg-slate-50 rounded-xl border border-slate-200 p-4 text-left text-xs space-y-2 mb-6">
@@ -201,14 +201,14 @@ export function VendorRouter() {
             </div>
 
             <h2 className="text-xl font-bold text-slate-900 mb-2">
-              Invalid or Missing Partner Key
+              Invalid or missing partner ID
             </h2>
             <p className="text-xs text-slate-500 max-w-sm mb-6 leading-relaxed">
-              This router endpoint requires a valid 32-character Partner Access Key (e.g. <code>?key=YOUR_ACCESS_KEY</code>).
+              Use the router link provided by VMH GROUP.
             </p>
 
             <div className="w-full bg-slate-50 rounded-xl border border-slate-200 p-3.5 text-left font-mono text-[11px] text-slate-600 break-all mb-6">
-              {typeof window !== "undefined" ? window.location.origin : "https://api.vmhgroupsmr.com"}/#/router?key=YOUR_32_CHAR_ACCESS_KEY&uid=[RESPONDENT_ID]
+              {typeof window !== "undefined" ? window.location.origin : "https://api.vmhgroupsmr.com"}/#/router?vid=[PARTNER_ID]&uid=[RESPONDENT_ID]
             </div>
 
             <a

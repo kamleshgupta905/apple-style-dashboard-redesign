@@ -1,6 +1,8 @@
 <?php
 // php scripts/verify-routing.php. No network, account or database access.
 $normalizedRoute = '';
+$DATA_DIR = sys_get_temp_dir() . '/vmh-qa-' . bin2hex(random_bytes(6));
+require_once __DIR__ . '/../public/api/availability.php';
 require_once __DIR__ . '/../public/api/study-routing.php';
 
 function checkRouting(bool $ok, string $case): void {
@@ -19,6 +21,26 @@ foreach ([['role_id' => 3], ['role_id' => 8], ['role_id' => 2, 'role_name' => 'V
 }
 
 require_once __DIR__ . '/../public/api/supply.php';
+// Simulate independent holds without touching any gateway or database.
+mkdir($DATA_DIR, 0700);
+$held = vmhStudyId('held-study');
+$panelOnly = vmhStudyId('one-panel');
+try {
+    file_put_contents(vmhHoldFile(), json_encode([
+        vmhHoldKey($held) => 'Paused',
+        vmhHoldKey($panelOnly, 'QA') => 'Paused',
+    ]));
+    checkRouting(vmhHold($held, 'QA') === 'Paused' && vmhHold($held, 'other') === 'Paused', 'Global hold');
+    checkRouting(vmhHold($panelOnly, 'qa') === 'Paused' && !vmhHold($panelOnly, 'other'), 'Panel-only hold');
+    foreach (['held-study', 'one-panel'] as $id) {
+        $assignment = ['vendor_id' => 'QA', 'project_id' => $id, 'status' => 'Active'];
+        checkRouting(!vmhSupplyStudies('QA', [$assignment], [$id => ['status' => 'Live']]), 'Hold must suppress supply feed');
+    }
+} finally {
+    unlink(vmhHoldFile());
+    rmdir($DATA_DIR);
+}
+
 $panel = ['vendor_id' => 'QA', 'status' => 'Active', 'project_id' => 'manual-1',
     'vendor_cpi' => 1.25, 'quota_limit' => 5, 'complete_count' => 2];
 $projects = ['manual-1' => ['status' => 'Live', 'client_name' => 'Private client', 'cpi' => 4.75]];

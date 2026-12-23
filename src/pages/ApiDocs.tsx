@@ -17,16 +17,8 @@ import {
   Webhook,
   X,
 } from "lucide-react";
-import { api } from "../lib/api";
 import { getPublicOrigin } from "../lib/data";
-import { usePermissions } from "../lib/permissions";
-import {
-  buildSanitizedSupplyStudies,
-  getVendorAccessKey,
-  hmacSha256Hex,
-  isAccessKey32,
-  resolveVendorByAccessKey,
-} from "../lib/partnerKey";
+import { hmacSha256Hex, isAccessKey32 } from "../lib/partnerKey";
 import { cn } from "../utils/cn";
 
 export type GuideSection = "supply" | "hashing" | "s2s";
@@ -41,7 +33,7 @@ interface EndpointSpec {
   hasStudyParam?: boolean;
   isSpecJson?: boolean;
   params: { name: string; location: "header" | "path"; type: string; required: boolean; desc: string }[];
-  sample: (origin: string, accessKey: string) => any;
+  sample: (origin: string) => any;
 }
 
 const ENDPOINTS: EndpointSpec[] = [
@@ -61,14 +53,13 @@ const ENDPOINTS: EndpointSpec[] = [
         desc: "Your 32-character VMH GROUP Partner Access Key.",
       },
     ],
-    sample: (origin, accessKey) => {
-      const k = accessKey || "<YOUR_32_CHAR_ACCESS_KEY>";
+    sample: (origin) => {
       return {
         success: true,
         brand: "VMH GROUP",
         total: 1,
         generated_at: "2026-11-18T12:00:00.000Z",
-        universal_router_url: `${origin}/#/router?key=${k}&uid=[RESPONDENT_ID]`,
+        universal_router_url: `${origin}/#/router?vid=[PARTNER_ID]&uid=[RESPONDENT_ID]`,
         surveys: [
           {
             survey_id: "VMH-S4A732B990DD6B376D1",
@@ -83,7 +74,7 @@ const ENDPOINTS: EndpointSpec[] = [
             remaining_quota: 242,
             country: "US",
             status: "Live",
-            entry_link: `${origin}/#/prescreener?pid=VMH-S4A732B990DD6B376D1&key=${k}&uid=[RESPONDENT_ID]`,
+            entry_link: `${origin}/#/prescreener?pid=VMH-S4A732B990DD6B376D1&vid=[PARTNER_ID]&uid=[RESPONDENT_ID]`,
           },
         ],
       };
@@ -113,8 +104,7 @@ const ENDPOINTS: EndpointSpec[] = [
         desc: "Your 32-character VMH GROUP Partner Access Key.",
       },
     ],
-    sample: (origin, accessKey) => {
-      const k = accessKey || "<YOUR_32_CHAR_ACCESS_KEY>";
+    sample: (origin) => {
       return {
         success: true,
         brand: "VMH GROUP",
@@ -131,7 +121,7 @@ const ENDPOINTS: EndpointSpec[] = [
           remaining_quota: 242,
           country: "US",
           status: "Live",
-          entry_link: `${origin}/#/prescreener?pid=VMH-S4A732B990DD6B376D1&key=${k}&uid=[RESPONDENT_ID]`,
+          entry_link: `${origin}/#/prescreener?pid=VMH-S4A732B990DD6B376D1&vid=[PARTNER_ID]&uid=[RESPONDENT_ID]`,
         },
       };
     },
@@ -174,12 +164,6 @@ const SCHEMA_FIELDS = [
 ];
 
 export function ApiDocs({ initialSection = "supply" }: { initialSection?: GuideSection }) {
-  const { user } = usePermissions();
-  const isVendorUser =
-    user?.role_id === 3 ||
-    user?.role_name === "Vendor" ||
-    user?.role_name?.toLowerCase().includes("vendor");
-
   const [dark, setDark] = useState(() => {
     if (typeof document === "undefined") return false;
     return document.documentElement.classList.contains("dark");
@@ -202,16 +186,6 @@ export function ApiDocs({ initialSection = "supply" }: { initialSection?: GuideS
     : "";
   const urlParams = useMemo(() => new URLSearchParams(queryStr), [queryStr]);
 
-  const urlTokenOrVid = (
-    urlParams.get("key") ||
-    urlParams.get("access_key") ||
-    urlParams.get("api_key") ||
-    urlParams.get("vid") ||
-    urlParams.get("vendor_id") ||
-    urlParams.get("vendor_code") ||
-    ""
-  ).trim();
-
   const urlSection = (urlParams.get("section") || "").toLowerCase() as GuideSection;
   const [section, setSection] = useState<GuideSection>(
     ["supply", "hashing", "s2s"].includes(urlSection) ? urlSection : initialSection,
@@ -225,10 +199,7 @@ export function ApiDocs({ initialSection = "supply" }: { initialSection?: GuideS
     }
   }, [urlSection, initialSection]);
 
-  const [activeKey, setActiveKey] = useState<string>(() =>
-    isAccessKey32(urlTokenOrVid) ? urlTokenOrVid.toLowerCase() : "",
-  );
-  const [partnerDisplayName, setPartnerDisplayName] = useState<string>("");
+  const [activeKey, setActiveKey] = useState("");
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [keyInput, setKeyInput] = useState("");
   const [authError, setAuthError] = useState("");
@@ -265,39 +236,11 @@ export function ApiDocs({ initialSection = "supply" }: { initialSection?: GuideS
     };
   }, []);
 
-  // Resolve URL token or legacy vid / logged-in vendor silently
-  useEffect(() => {
-    let active = true;
-    const candidate =
-      urlTokenOrVid ||
-      (isVendorUser ? user?.vendor_code || user?.supplier_id || user?.username || "" : "");
-
-    if (!candidate) return;
-
-    (async () => {
-      if (isAccessKey32(candidate)) {
-        const resolved = await resolveVendorByAccessKey(candidate, { strictKeyOnly: true });
-        if (!active) return;
-        setActiveKey(candidate.toLowerCase());
-        setPartnerDisplayName(resolved?.vendor_name || "Authorized Partner");
-        setHashSecret((prev) => prev || candidate.toLowerCase());
-      } else {
-        const key = await getVendorAccessKey(candidate);
-        if (!active || !key) return;
-        setActiveKey(key);
-        setHashSecret((prev) => prev || key);
-      }
-    })();
-
-    return () => {
-      active = false;
-    };
-  }, [urlTokenOrVid, isVendorUser, user]);
-
   // Live HMAC-SHA256 computation for the Hashing Guide tool
   useEffect(() => {
     let active = true;
-    const secret = (hashSecret || activeKey || "f3f5bf8fde5242a5964263444e1d9814").trim();
+    const secret = (hashSecret || activeKey).trim();
+    if (!secret) { setComputedHash(""); return; }
     const message = `${hashUid.trim()}:${hashStatus.trim()}`;
     hmacSha256Hex(secret, message)
       .then((digest) => {
@@ -317,10 +260,9 @@ export function ApiDocs({ initialSection = "supply" }: { initialSection?: GuideS
 
   const navigateSection = (target: GuideSection) => {
     setSection(target);
-    const keyQuery = activeKey ? `?key=${encodeURIComponent(activeKey)}` : "";
     const routeName =
       target === "hashing" ? "hashing-guide" : target === "s2s" ? "s2s-guide" : "api-docs";
-    window.location.hash = `#/${routeName}${keyQuery}`;
+    window.location.hash = `#/${routeName}`;
   };
 
   const applyAccessKey = async () => {
@@ -330,20 +272,22 @@ export function ApiDocs({ initialSection = "supply" }: { initialSection?: GuideS
       return;
     }
     setAuthError("");
-    const resolved = await resolveVendorByAccessKey(cleaned, { strictKeyOnly: true });
-    if (!resolved) {
-      setAuthError("Access Key could not be verified. Check with your VMH GROUP manager.");
+    try {
+      const res = await fetch("/api/supply/projects", { headers: { "access-key": cleaned }, cache: "no-store", redirect: "error" });
+      if (!res.ok || !(await res.json()).success) throw new Error();
+    } catch {
+      setAuthError("Unable to verify this key. Check the key and try again.");
       return;
     }
-    setActiveKey(resolved.access_key);
-    setPartnerDisplayName(resolved.vendor_name);
-    setHashSecret(resolved.access_key);
+    setActiveKey(cleaned);
+    setExecState({});
+    setHashSecret("");
     setAuthModalOpen(false);
     setKeyInput("");
   };
 
   const buildCodeSnippet = (ep: EndpointSpec, lang: LangTab): string => {
-    const keyVal = activeKey || "YOUR_32_CHAR_ACCESS_KEY";
+    const keyVal = "YOUR_32_CHAR_ACCESS_KEY";
     const fullPath = ep.hasStudyParam
       ? `/api/supply/projects/${encodeURIComponent(studyIdInput.trim() || "VMH-S4A732B990DD6B376D1")}`
       : ep.path;
@@ -385,7 +329,7 @@ export function ApiDocs({ initialSection = "supply" }: { initialSection?: GuideS
       const headers: Record<string, string> = {};
       if (keyToSend && !ep.isSpecJson) headers["access-key"] = keyToSend;
 
-      const res = await fetch(targetPath, { headers });
+      const res = await fetch(targetPath, { headers, cache: "no-store", redirect: "error" });
       const ct = res.headers.get("content-type") || "";
       if (ct.includes("application/json")) {
         const json = await res.json();
@@ -396,126 +340,16 @@ export function ApiDocs({ initialSection = "supply" }: { initialSection?: GuideS
         }));
         return;
       }
+      throw new Error();
     } catch {
-      // Fallback below when hosted on static Vite preview without Node proxy
-    }
-
-    // Client-side fallback execution matching exact server.ts rules
-    try {
-      if (ep.isSpecJson) {
-        const ms = Math.max(1, Math.round(performance.now() - start));
-        setExecState((prev) => ({
-          ...prev,
-          [ep.id]: {
-            status: 200,
-            ms,
-            body: ep.sample(origin, keyToSend),
-            loading: false,
-          },
-        }));
-        return;
-      }
-
-      if (!keyToSend || !isAccessKey32(keyToSend)) {
-        const ms = Math.max(1, Math.round(performance.now() - start));
-        setExecState((prev) => ({
-          ...prev,
-          [ep.id]: {
-            status: 401,
-            ms,
-            body: {
-              success: false,
-              brand: "VMH GROUP",
-              error: "Missing or invalid 32-character access-key. Click 'Authorize Key' first.",
-            },
-            loading: false,
-          },
-        }));
-        return;
-      }
-
-      const vendor = await resolveVendorByAccessKey(keyToSend, { strictKeyOnly: true });
-      if (!vendor) {
-        const ms = Math.max(1, Math.round(performance.now() - start));
-        setExecState((prev) => ({
-          ...prev,
-          [ep.id]: {
-            status: 401,
-            ms,
-            body: { success: false, brand: "VMH GROUP", error: "Invalid or revoked access-key." },
-            loading: false,
-          },
-        }));
-        return;
-      }
-
-      const [allotsRes, projectsRes, marketRes] = await Promise.all([
-        api.get<{ data: any[] }>("/vendor/allotments").catch(() => ({ data: [] })),
-        api.get<{ data: any[] }>("/manage/projects").catch(() => ({ data: [] })),
-        api.get<{ data: any[] }>("/zamplia").catch(() => ({ data: [] })),
-      ]);
-
-      const surveys = await buildSanitizedSupplyStudies({
-        vendorCode: vendor.vendor_code,
-        accessKey: vendor.access_key,
-        allots: allotsRes.data || [],
-        projects: projectsRes.data || [],
-        market: marketRes.data || [],
-        origin,
-      });
-
-      const ms = Math.max(1, Math.round(performance.now() - start));
-      if (ep.hasStudyParam) {
-        const targetStudy = studyIdInput.trim().toLowerCase();
-        const found = surveys.find((s) => s.survey_id.toLowerCase() === targetStudy);
-        setExecState((prev) => ({
-          ...prev,
-          [ep.id]: {
-            status: found ? 200 : 404,
-            ms,
-            body: found
-              ? { success: true, brand: "VMH GROUP", survey: found }
-              : {
-                  success: false,
-                  brand: "VMH GROUP",
-                  error: `Study ${studyIdInput.trim()} not found or not assigned to your access-key.`,
-                },
-            loading: false,
-          },
-        }));
-      } else {
-        setExecState((prev) => ({
-          ...prev,
-          [ep.id]: {
-            status: 200,
-            ms,
-            body: {
-              success: true,
-              brand: "VMH GROUP",
-              total: surveys.length,
-              generated_at: new Date().toISOString(),
-              universal_router_url: `${origin}/#/router?key=${encodeURIComponent(vendor.access_key)}&uid=[RESPONDENT_ID]`,
-              surveys,
-            },
-            loading: false,
-          },
-        }));
-      }
-    } catch (err: any) {
-      const ms = Math.max(1, Math.round(performance.now() - start));
-      setExecState((prev) => ({
-        ...prev,
-        [ep.id]: {
-          status: 500,
-          ms,
-          body: { success: false, brand: "VMH GROUP", error: err?.message || "Execution failed" },
-          loading: false,
-        },
-      }));
+      setExecState(prev => ({ ...prev, [ep.id]: {
+        status: 503, ms: Math.round(performance.now() - start),
+        body: { success: false, error: "Partner API unavailable. Please try again." }, loading: false,
+      } }));
     }
   };
 
-  const displayKey = activeKey || "YOUR_32_CHAR_ACCESS_KEY";
+  const displayKey = "YOUR_32_CHAR_ACCESS_KEY";
   const cleanCbBase = cbBaseUrl.trim().replace(/\?$/, "") || "https://yourpanel.com/callback";
   const cbJoiner = cleanCbBase.includes("?") ? "&" : "?";
   const hashSuffix = includeHashMacro ? "&hash=[HASH]" : "";
@@ -526,7 +360,6 @@ export function ApiDocs({ initialSection = "supply" }: { initialSection?: GuideS
     { status: "40", label: "Security / Fraud (Optional)", url: `${cleanCbBase}${cbJoiner}status=40&uid=[UID]${hashSuffix}` },
   ];
 
-  const maskedKey = activeKey ? `${activeKey.slice(0, 6)}...${activeKey.slice(-6)}` : "";
   const verifyMatch =
     verifyHashInput.trim().length > 0 &&
     verifyHashInput.trim().toLowerCase() === computedHash.toLowerCase();
@@ -580,7 +413,7 @@ export function ApiDocs({ initialSection = "supply" }: { initialSection?: GuideS
               </button>
             ))}
             <a
-              href={`#/vendor-feed${activeKey ? `?key=${encodeURIComponent(activeKey)}` : ""}`}
+              href="#/vendor-feed"
               className="hidden md:inline-flex items-center gap-1 text-[13px] font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white whitespace-nowrap shrink-0"
             >
               Live Feed <ExternalLink size={12} />
@@ -600,7 +433,7 @@ export function ApiDocs({ initialSection = "supply" }: { initialSection?: GuideS
             <button
               type="button"
               onClick={() => {
-                setKeyInput(activeKey);
+                setKeyInput("");
                 setAuthError("");
                 setAuthModalOpen(true);
               }}
@@ -612,7 +445,7 @@ export function ApiDocs({ initialSection = "supply" }: { initialSection?: GuideS
               )}
             >
               <KeyRound size={13} />
-              {activeKey ? `Key: ${maskedKey}` : "Authorize Key"}
+              {activeKey ? "Authorized" : "Authorize Key"}
             </button>
           </div>
         </div>
@@ -629,14 +462,6 @@ export function ApiDocs({ initialSection = "supply" }: { initialSection?: GuideS
                 <span>OpenAPI 3.0.3</span>
                 <span>·</span>
                 <span>Header: access-key</span>
-                {partnerDisplayName && (
-                  <>
-                    <span>·</span>
-                    <span className="text-emerald-600 dark:text-emerald-400 font-sans font-semibold">
-                      Partner: {partnerDisplayName}
-                    </span>
-                  </>
-                )}
               </div>
               <h1 className="text-2xl sm:text-[28px] font-bold tracking-tight text-slate-900 dark:text-white">
                 {section === "supply"
@@ -668,12 +493,11 @@ export function ApiDocs({ initialSection = "supply" }: { initialSection?: GuideS
                 type="button"
                 onClick={() => {
                   const specText =
-                    `Access Key: ${displayKey}\n` +
-                    `API Documentation: ${origin}/#/api-docs${activeKey ? `?key=${encodeURIComponent(activeKey)}` : ""}\n` +
+                    `API Documentation: ${origin}/#/api-docs\n` +
                     `Supply Endpoint: ${origin}/api/supply/projects (Header: access-key)\n\n` +
-                    `Supply API Documentation: ${origin}/#/api-docs${activeKey ? `?key=${encodeURIComponent(activeKey)}` : ""}\n` +
-                    `Redirect URL Hashing Guide: ${origin}/#/hashing-guide${activeKey ? `?key=${encodeURIComponent(activeKey)}` : ""}\n` +
-                    `S2S Integration Guide: ${origin}/#/s2s-guide${activeKey ? `?key=${encodeURIComponent(activeKey)}` : ""}\n`;
+                    `Supply API Documentation: ${origin}/#/api-docs\n` +
+                    `Redirect URL Hashing Guide: ${origin}/#/hashing-guide\n` +
+                    `S2S Integration Guide: ${origin}/#/s2s-guide\n`;
                   copyText("spec", specText);
                 }}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold hover:opacity-90 transition cursor-pointer"
@@ -692,7 +516,7 @@ export function ApiDocs({ initialSection = "supply" }: { initialSection?: GuideS
                 <button
                   type="button"
                   onClick={() =>
-                    copyText("router-url", `${origin}/#/router?key=${encodeURIComponent(displayKey)}&uid=[RESPONDENT_ID]`)
+                    copyText("router-url", `${origin}/#/router?vid=[PARTNER_ID]&uid=[RESPONDENT_ID]`)
                   }
                   className="text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
                 >
@@ -700,7 +524,7 @@ export function ApiDocs({ initialSection = "supply" }: { initialSection?: GuideS
                 </button>
               </div>
               <div className="font-mono text-[11.5px] text-slate-800 dark:text-slate-200 break-all select-all">
-                {origin}/#/router?key={displayKey}&amp;uid=[RESPONDENT_ID]
+                {origin}/#/router?vid=[PARTNER_ID]&amp;uid=[RESPONDENT_ID]
               </div>
             </div>
 
@@ -712,7 +536,7 @@ export function ApiDocs({ initialSection = "supply" }: { initialSection?: GuideS
                   onClick={() =>
                     copyText(
                       "entry-url",
-                      `${origin}/#/prescreener?pid=[STUDY_ID]&key=${encodeURIComponent(displayKey)}&uid=[RESPONDENT_ID]`,
+                      `${origin}/#/prescreener?pid=[STUDY_ID]&vid=[PARTNER_ID]&uid=[RESPONDENT_ID]`,
                     )
                   }
                   className="text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
@@ -721,7 +545,7 @@ export function ApiDocs({ initialSection = "supply" }: { initialSection?: GuideS
                 </button>
               </div>
               <div className="font-mono text-[11.5px] text-slate-800 dark:text-slate-200 break-all select-all">
-                {origin}/#/prescreener?pid=[STUDY_ID]&amp;key={displayKey}&amp;uid=[RESPONDENT_ID]
+                {origin}/#/prescreener?pid=[STUDY_ID]&amp;vid=[PARTNER_ID]&amp;uid=[RESPONDENT_ID]
               </div>
             </div>
           </div>
@@ -735,7 +559,7 @@ export function ApiDocs({ initialSection = "supply" }: { initialSection?: GuideS
                 const isOpen = !!expanded[ep.id];
                 const exec = execState[ep.id];
                 const snippet = buildCodeSnippet(ep, snippetLang);
-                const jsonPreview = exec?.body ?? ep.sample(origin, displayKey);
+                const jsonPreview = exec?.body ?? ep.sample(origin);
 
                 return (
                   <div
@@ -1008,7 +832,7 @@ $valid = hash_equals($expected, strtolower($_GET["hash"] ?? ""));`}
                 <label className="space-y-1 block">
                   <span className="font-medium text-slate-700 dark:text-slate-300">Access Key Secret</span>
                   <input
-                    type="text"
+                    type="password" autoComplete="new-password"
                     value={hashSecret}
                     onChange={(e) => setHashSecret(e.target.value)}
                     placeholder={displayKey}
@@ -1248,10 +1072,10 @@ $valid = hash_equals($expected, strtolower($_GET["hash"] ?? ""));`}
             </p>
 
             <input
-              type="text"
+              type="password" autoComplete="new-password"
               value={keyInput}
               onChange={(e) => setKeyInput(e.target.value)}
-              placeholder="f3f5bf8fde5242a5964263444e1d9814"
+              placeholder="Partner access key"
               className="w-full px-3 py-2.5 rounded-lg border border-black/[0.12] dark:border-white/15 bg-slate-50 dark:bg-black/30 font-mono text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
             />
 
@@ -1263,7 +1087,9 @@ $valid = hash_equals($expected, strtolower($_GET["hash"] ?? ""));`}
                   type="button"
                   onClick={() => {
                     setActiveKey("");
-                    setPartnerDisplayName("");
+                    setHashSecret("");
+                    setKeyInput("");
+                    setExecState({});
                     setAuthModalOpen(false);
                   }}
                   className="text-xs font-medium text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"

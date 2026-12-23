@@ -2,7 +2,7 @@ import { publicStudyId, studyTitle } from "../lib/study";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ArrowUpRight, ChevronDown, Copy, Download, ExternalLink, Link2, Pencil, Plus, RefreshCw, Share2, Trash2, Users } from "lucide-react";
-import { api, deliveredCount, isVendorAccount, auth, type Lead, type Client, type Project } from "../lib/api";
+import { api, setStudyStatus, deliveredCount, isVendorAccount, auth, type Lead, type Client, type Project } from "../lib/api";
 import { useQuery } from "../lib/useQuery";
 import { entryLink, getPublicOrigin, normalizeSurvey, type NSurvey } from "../lib/data";
 import { exportCSV, formatDate, money, num } from "../lib/utils";
@@ -110,7 +110,7 @@ function VendorAssignedSurveys() {
       .map((allot: any) => {
         const pId = String(allot.project_id);
         const name = studyTitle;
-        const st = allot.status || "Live";
+        const st = /^paused?$/i.test(allot.status) ? "Pause" : /^active$/i.test(allot.status) ? "Live" : allot.status || "Live";
         const cpi = num(allot.vendor_cpi);
         const target = num(allot.quota_limit);
         const completes = deliveredCount(allot, outcomes.data || []);
@@ -199,7 +199,7 @@ function VendorAssignedSurveys() {
       key: "action",
       header: "Tracking Link",
       align: "right",
-      render: (s) => (
+      render: (s) => !/^(active|live)$/i.test(s.status) ? <span className="text-ink-3">Unavailable</span> : (
         <div className="flex items-center justify-end gap-1.5">
           <Button
             size="sm"
@@ -312,16 +312,16 @@ function AdminSurveys() {
   const [tnbNotice, setTnbNotice] = useState("");
   const market = useQuery(async () => {
     const [surveysRes, clientsRes] = await Promise.all([
-      api.get<{ data: any[]; supplier_view?: boolean; tnb?: { ok: boolean; http: number; expired: number; lastEnd?: string } }>("/zamplia"),
+      api.get<{ data: any[]; supplier_view?: boolean; tnb?: { ok: boolean; http: number; count: number; expired: number; lastEnd?: string } }>("/zamplia"),
       api.get<{ data: Client[] }>("/clients").catch(() => ({ data: [] })),
     ]);
     setStaffLoginRequired(!!surveysRes.supplier_view);
     if (surveysRes.supplier_view) return [];
     const feed = surveysRes.tnb;
-    setTnbNotice(feed?.ok ? (feed.expired && feed.lastEnd
+    setTnbNotice(!feed ? "" : feed.ok ? (feed.expired && feed.lastEnd
       ? (feed.expired === 1 ? "TNB sent one survey. It closed on " : feed.expired + " surveys have closed. The last one ended on ")
         + formatDate(feed.lastEnd + "T12:00:00", false) + "."
-      : "") : [401, 403].includes(feed?.http || 0)
+      : feed.count === 0 ? "TNB is connected. No live surveys are available right now." : "") : [401, 403].includes(feed?.http || 0)
       ? "TNB denied access. Check the supplier key and server permissions."
       : "Couldn’t load the TNB feed. Try syncing again.");
     const rawSurveys = surveysRes.data || [];
@@ -330,7 +330,7 @@ function AdminSurveys() {
     // Map all inactive client names and codes
     const inactiveClients = new Set(
       clientList
-        .filter((c) => c.status !== "Y" && c.status !== "Active")
+        .filter((c) => !/^(y|active|1|true)$/i.test(String(c.status || "Y").trim()))
         .flatMap((c) => [
           (c.client_name || "").toLowerCase().trim(),
           (c.client_code || "").toLowerCase().trim(),
@@ -412,6 +412,9 @@ function AdminSurveys() {
           { value: "mine", label: "My studies", count: mine.data?.length },
         ]}
       />
+      {tab === "market" && !staffLoginRequired && (market.error || tnbNotice) && (
+        <p role="status" className="mb-3 text-sm text-ink-2">{market.error ? "Refresh failed. Showing the last available inventory." : tnbNotice}</p>
+      )}
       <div key={tab} className="anim-fade-in">
         {tab === "market" && staffLoginRequired ? (
           <div role="status" className="rounded-2xl border border-line bg-surface p-6">
@@ -551,6 +554,21 @@ function Marketplace({
   const [activeLink, setActiveLink] = useState<{ id: string; name: string; url: string; client: string; original: string } | null>(null);
   const [cloneStudy, setCloneStudy] = useState<NSurvey | null>(null);
 
+  const [savingStatus, setSavingStatus] = useState("");
+  const changeStatus = async (s: NSurvey) => {
+    if (!s.publicId || savingStatus) return;
+    setSavingStatus(s.publicId);
+    try {
+      await setStudyStatus(s.publicId, s.held ? "Live" : "Paused");
+      toast(s.held ? "Survey resumed" : "Survey paused for all vendors");
+      await q.reload();
+    } catch (e: any) {
+      toast(e.message, "error");
+    } finally {
+      setSavingStatus("");
+    }
+  };
+
   const availableActions = useMemo(() => {
     const acts: { id: "assign" | "link" | "clone"; label: string; icon: React.ReactNode }[] = [];
     if (can(PERMS.SURVEYS_ASSIGN)) acts.push({ id: "assign", label: "Assign", icon: <Share2 size={13} /> });
@@ -578,7 +596,7 @@ function Marketplace({
   const clients = useMemo(() => {
     const set = new Set<string>();
     registeredClients.forEach((c) => {
-      if (c.status === "Y" || c.status === "Active") {
+      if (/^(y|active|1|true)$/i.test(String(c.status || "Y").trim())) {
         const n = String(c.client_name || "").trim();
         if (n) set.add(n);
       }
@@ -601,7 +619,7 @@ function Marketplace({
     let r = list.filter(
       (s) =>
         (client === "all" || s.client === client) &&
-        (status === "all" || s.status === status) &&
+        (status === "all" || s.status === status || (status === "Pause" && s.status === "Paused")) &&
         (!t || [s.id, s.publicId, s.name, s.client, String(s.clientId ?? "")].some(value => value?.toLowerCase().includes(t))),
     );
     const sorters: Record<string, (a: NSurvey, b: NSurvey) => number> = {
@@ -656,7 +674,16 @@ function Marketplace({
     },
     { key: "target", header: "Target", align: "right", sortValue: (s) => s.target, render: (s) => num(s.target).toLocaleString() },
     { key: "end", header: "Ends", hideMobile: true, render: (s) => <span className="text-ink-3">{formatDate(s.endDate, false)}</span> },
-    { key: "status", header: "Status", render: (s) => <StatusBadge status={s.status} /> },
+    { key: "status", header: "Status", render: (s) => (
+      <div className="flex items-center gap-2" onClick={e => e.stopPropagation()}>
+        <StatusBadge status={s.status} />
+        {can(PERMS.SURVEYS_ASSIGN) && s.publicId && (s.held || /^(live|active)$/i.test(s.status)) && (
+          <Button size="sm" variant="secondary" disabled={!!savingStatus} onClick={() => changeStatus(s)}>
+            {s.held ? "Resume" : "Pause"}
+          </Button>
+        )}
+      </div>
+    ) },
     ...(availableActions.length > 0
       ? [
           {
@@ -673,6 +700,7 @@ function Marketplace({
             align: "right" as const,
             hideMobile: true,
             render: (s: NSurvey) => {
+              if ((s.held || s.status === "Unavailable") && actionType !== "clone") return <span className="text-ink-3">{s.status}</span>;
               if (actionType === "assign") {
                 return (
                   <Button
@@ -726,7 +754,7 @@ function Marketplace({
       : []),
   ];
 
-  const selectedSurveys = list.filter((s) => selected.has(s.id));
+  const selectedSurveys = list.filter((s) => !s.held && s.status !== "Unavailable" && selected.has(s.id));
 
   return (
     <div className={cn(selected.size > 0 && "pb-16")}>
@@ -1757,7 +1785,11 @@ function StudyForm({
 
     setBusy(true);
     try {
+      const change = edit && baseProjectId && base?.status !== body.status;
+      const ref = change ? await publicStudyId(String(baseProjectId)) : "";
+      if (ref && body.status !== "Live") await setStudyStatus(ref, body.status);
       await api.post(duplicate ? "/manage/projects/duplicate" : "/manage/projects", body);
+      if (ref && body.status === "Live") await setStudyStatus(ref, "Live");
       toast(edit ? "Study updated successfully" : duplicate ? "Study duplicated" : "Study created");
       onSaved();
       onClose();

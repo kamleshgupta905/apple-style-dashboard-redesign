@@ -23,7 +23,7 @@ export function EditAllotmentModal({
     if (allotment) {
       setCpi(String(allotment.vendor_cpi ?? ""));
       setQuota(String(allotment.quota_limit ?? "100"));
-      setStatus(allotment.status || "Active");
+      setStatus(allotment.assignment_status || allotment.status || "Active");
     }
   }, [allotment]);
 
@@ -36,6 +36,8 @@ export function EditAllotmentModal({
     try {
       await api.post("/vendor/allot", {
         project_id: allotment.project_id,
+        editing: true,
+        vmh_id: allotment.vmh_id,
         vendor_id: allotment.vendor_id,
         vendor_name: allotment.vendor_name,
         vendor_cpi: num(cpi),

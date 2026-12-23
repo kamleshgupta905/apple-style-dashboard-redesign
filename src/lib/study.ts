@@ -44,7 +44,7 @@ export function assignedRef(row: {entry_link?: string}) {
 export async function vendorRows(rows: any[]) {
   const labels = await studyLabels(rows.map(r => String(r.project_id || "")));
   return rows.map(r => {
-    const id = assignedRef(r) || labels.get(String(r.project_id)) || "";
+    const id = (vmhRef(r.vmh_id) && r.vmh_id) || assignedRef(r) || labels.get(String(r.project_id)) || "";
     const info = metadata.get(id);
     return { ...r, client_id: undefined, client_code: undefined, survey_id: id, loi: r.loi ?? info?.loi, ir: r.ir ?? info?.ir, project_id: id, project_name: studyTitle, client_name: "VMH GROUP",
       entry_link: id && r.vendor_id ? studyLink(window.location.origin, r.vendor_id, id) : undefined };

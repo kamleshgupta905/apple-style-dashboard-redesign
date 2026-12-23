@@ -5,8 +5,114 @@ import { supabase } from "./src/lib/supabase.ts";
 import {
   buildSanitizedSupplyStudies,
   isAccessKey32,
-  resolveVendorByAccessKey,
 } from "./src/lib/partnerKey.ts";
+
+const KEY_STORE_POLICY_KEY = "vendor_api_keys";
+function toHex(buf: ArrayBuffer | Uint8Array): string {
+  const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  let out = "";
+  for (let i = 0; i < bytes.length; i++) {
+    out += bytes[i].toString(16).padStart(2, "0");
+  }
+  return out;
+}
+
+/** Deterministic 32-char hex token derived from vendor_code when no override exists yet. */
+async function deriveVendorAccessKey(vendorCode: string): Promise<string> {
+  const clean = String(vendorCode || "").trim().toLowerCase();
+  if (!clean) return "";
+  const input = new TextEncoder().encode(`vmh-supply-key::${clean}::v1`);
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", input);
+  return toHex(digest).slice(0, 32);
+}
+
+/** Read custom/rotated vendor access-key map from smr_security_policy. */
+export async function loadVendorApiKeyMap(): Promise<Record<string, string>> {
+  try {
+    const { data, error } = await supabase
+      .from("smr_security_policy")
+      .select("value")
+      .eq("key", KEY_STORE_POLICY_KEY)
+      .maybeSingle();
+    if (!error && data && data.value && typeof data.value === "object") {
+      return data.value as Record<string, string>;
+    }
+  } catch (e) {
+    console.warn("loadVendorApiKeyMap fallback:", e);
+  }
+  return {};
+}
+
+export interface ResolvedVendor {
+  id?: number;
+  vendor_code: string;
+  vendor_name: string;
+  status: string;
+  access_key: string;
+}
+
+/**
+ * Resolve a vendor strictly by 32-char access key (preferred) or optional legacy vendor code.
+ * When `strictKeyOnly` is true, only valid 32-char tokens stored/derived for active vendors match.
+ */
+async function resolveVendorByAccessKey(
+  tokenOrCode: string,
+  opts: { strictKeyOnly?: boolean } = {},
+): Promise<ResolvedVendor | null> {
+  const input = String(tokenOrCode || "").trim();
+  if (!input) return null;
+
+  const [{ data: vendors }, keyMap] = await Promise.all([
+    supabase.from("smr_vendors").select("id, vendor_code, vendor_name, status"),
+    loadVendorApiKeyMap(),
+  ]);
+
+  const list = Array.isArray(vendors) ? vendors : [];
+  const low = input.toLowerCase();
+  const keyMapLower = new Map<string, string>();
+  for (const [vc, k] of Object.entries(keyMap)) {
+    if (isAccessKey32(k)) keyMapLower.set(vc.toLowerCase().trim(), k.toLowerCase());
+  }
+
+  // 1. Match by 32-char access key (override map or deterministic SHA-256 key)
+  if (isAccessKey32(low)) {
+    for (const v of list) {
+      const vc = String(v.vendor_code || "").trim();
+      if (!vc) continue;
+      const effectiveKey = keyMapLower.get(vc.toLowerCase()) || (await deriveVendorAccessKey(vc));
+      if (effectiveKey === low) {
+        return {
+          id: v.id,
+          vendor_code: vc,
+          vendor_name: v.vendor_name || vc,
+          status: v.status || "Active",
+          access_key: effectiveKey,
+        };
+      }
+    }
+    return null;
+  }
+
+  if (opts.strictKeyOnly) return null;
+
+  // 2. Legacy/internal lookup by vendor_code or vendor_name (for backward-compatible entry links)
+  for (const v of list) {
+    const vc = String(v.vendor_code || "").trim();
+    const vn = String(v.vendor_name || "").trim();
+    if (vc.toLowerCase() === low || vn.toLowerCase() === low) {
+      const effectiveKey = keyMapLower.get(vc.toLowerCase()) || (await deriveVendorAccessKey(vc));
+      return {
+        id: v.id,
+        vendor_code: vc,
+        vendor_name: vn || vc,
+        status: v.status || "Active",
+        access_key: effectiveKey,
+      };
+    }
+  }
+
+  return null;
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -147,7 +253,7 @@ async function start() {
               status: { type: "string", example: "Live" },
               entry_link: {
                 type: "string",
-                example: `${origin}/#/prescreener?pid=VMH-S4A732B990DD6B376D1&key=<32-char-access-key>&uid=[RESPONDENT_ID]`,
+                example: `${origin}/#/prescreener?pid=VMH-S4A732B990DD6B376D1&vid=[PARTNER_ID]&uid=[RESPONDENT_ID]`,
               },
             },
           },
@@ -277,7 +383,7 @@ async function start() {
         brand: "VMH GROUP",
         total: surveys.length,
         generated_at: new Date().toISOString(),
-        universal_router_url: `${origin}/#/router?key=${encodeURIComponent(vendor.access_key)}&uid=[RESPONDENT_ID]`,
+        universal_router_url: `${origin}/#/router?vid=${encodeURIComponent(vendor.vendor_code)}&uid=[RESPONDENT_ID]`,
         surveys,
       });
     } catch (err: any) {

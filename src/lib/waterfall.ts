@@ -65,7 +65,7 @@ export const DEFAULT_SECURITY_POLICY: SecurityPolicyConfig = {
 export async function getSecurityPolicy(): Promise<SecurityPolicyConfig> {
   const policy: SecurityPolicyConfig = { ...DEFAULT_SECURITY_POLICY };
   try {
-    const { data: rows } = await supabase.from("smr_security_policy").select("key, value");
+    const { data: rows } = await supabase.from("smr_security_policy").select("key, value").neq("key", "vendor_api_keys");
     (rows || []).forEach((r: any) => {
       if (r.key && r.value !== undefined && r.key in policy) {
         (policy as any)[r.key] = r.value;
@@ -897,6 +897,8 @@ export async function findNextAvailableStudy(
         }
       }
     }
+
+    if (vid && allAllotments.some(a => String(a.vendor_id).toLowerCase() === vid.toLowerCase())) return null;
 
     // 2. Global Fallback: Check all live studies across Supabase + Gateway that have not been attempted
     const fallbackCandidates = allProjects.filter((p: any) => {

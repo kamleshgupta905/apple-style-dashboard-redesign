@@ -1,4 +1,4 @@
-import { assignedRef, publicStudyId, studyLink, vendorRows } from "./study";
+import { assignedRef, publicStudyId, studyLink, studyLabels, vendorRows } from "./study";
 /**
  * Unified API & SQL Database layer for the VMH SMR Platform.
  * Powered by Supabase PostgreSQL (kamleshgupta905's Project in ap-south-1).
@@ -281,6 +281,23 @@ function vendorSession() {
   return isVendorAccount(auth.user());
 }
 
+export async function studyHolds(items: { ref: string; vendor?: string }[]) {
+  const holds: (string | null)[] = [];
+  for (let index = 0; index < items.length; index += 500) {
+    const batch = items.slice(index, index + 500);
+    const result = await request<{data: (string | null)[]}>("POST", "/survey/availability", { body: { items: batch } });
+    if (!Array.isArray(result.data) || result.data.length !== batch.length) throw new Error("Study availability could not be checked.");
+    holds.push(...result.data);
+  }
+  return holds;
+}
+
+export async function setStudyStatus(ref: string, value: string, vendor = "") {
+  const status = /^(pause|paused)$/i.test(value) ? "Paused" : /^(active|live)$/i.test(value) ? "Live" : "Closed";
+  await request("POST", "/survey/set-status", { body: { ref, vendor, status } });
+  emitRealtimeEvent("smr_vendor_allotments", { eventType: "UPDATE" });
+}
+
 async function fetchMergedAllotments(): Promise<{ rows: any[]; supaOk: boolean }> {
   const [supaRes, vndRes, gwRes] = await Promise.all([
     supabase.from("smr_vendor_allotments").select("*").order("id", { ascending: false }),
@@ -323,6 +340,17 @@ async function fetchMergedAllotments(): Promise<{ rows: any[]; supaOk: boolean }
   });
 
   const rows = Array.from(mergedMap.values());
+  if (!gwRes || !Array.isArray(gwRes.data) || supaRes.error || vndRes.error) throw new Error("Assignments could not be refreshed.");
+  const refs = await studyLabels(rows.filter(a => !assignedRef(a)).map(a => String(a.project_id)));
+  const items = rows.map(a => ({ ref: assignedRef(a) || refs.get(String(a.project_id)) || "", vendor: a.vendor_id }));
+  const holds = await studyHolds(items);
+  rows.forEach((a, i) => {
+    a.vmh_id = items[i].ref;
+    if (holds[i]) {
+      a.assignment_status = a.status;
+      a.status = holds[i];
+    }
+  });
   if (vendorSession()) {
     const safe = await vendorRows(rows);
     const unique = new Map(safe.map(r => [JSON.stringify([r.vendor_id, r.project_id]), r]));
@@ -360,10 +388,17 @@ async function fetchMergedLeads(limit = 500): Promise<{ rows: any[]; supaOk: boo
   const vendor = vendorSession();
   const [supaRes, gwRes] = await Promise.all([
     supabase.from("smr_leads").select("*").order("id", { ascending: false }).limit(limit),
-    request<{ data?: any[] }>("GET", "/leads", { params: { limit } }).catch(() => null),
+    request<{ data: any[]; total?: number }>("GET", "/leads", { params: { limit } }),
   ]);
-  const supaRows = !supaRes.error && Array.isArray(supaRes.data) ? supaRes.data.map(normalizeLeadRow) : [];
-  const gwRows = Array.isArray(gwRes?.data) ? gwRes!.data.map(normalizeLeadRow) : [];
+  if (supaRes.error || !Array.isArray(supaRes.data)) throw new Error("Traffic data could not be refreshed.");
+  const supaRows = supaRes.data.map(normalizeLeadRow);
+  if (!Array.isArray(gwRes.data)) throw new Error("Gateway traffic unavailable.");
+  const gwRows = gwRes.data.map(normalizeLeadRow);
+  while (gwRows.length && gwRows.length < Math.min(limit, gwRes.total ?? 0)) {
+    const next = await request<{data: any[]}>("GET", "/leads", { params: { limit, offset: gwRows.length } });
+    if (!next.data?.length) break;
+    gwRows.push(...next.data.map(normalizeLeadRow));
+  }
 
   // Resolve public references before grouping traffic, including analytics and reports.
   const combined = [...gwRows, ...supaRows];
@@ -374,7 +409,7 @@ async function fetchMergedLeads(limit = 500): Promise<{ rows: any[]; supaOk: boo
     for (let i = 0; i < ids.length; i += 500) {
       const result = await request<{ data: Record<string, Partial<Lead>> }>("POST", "/survey/staff-studies", {
         body: { ids: ids.slice(i, i + 500) },
-      }).catch(() => null);
+      });
       for (const [id, study] of Object.entries(result?.data || {})) studies.set(id, study);
     }
     for (const lead of visible) {
@@ -402,7 +437,9 @@ async function fetchMergedLeads(limit = 500): Promise<{ rows: any[]; supaOk: boo
     const i = mirrors.get(identity(lead))?.shift();
     if (i == null) rows.push(lead);
     else if (isPendingSt(rows[i].status) || isCompleteSt(lead.status)) {
-      rows[i] = { ...rows[i], ...lead };
+      const original = rows[i];
+      rows[i] = { ...original, ...lead, cpi: Number(lead.cpi) || original.cpi,
+        study_cpi: Number(lead.study_cpi) || original.study_cpi };
     }
   }
   rows.sort((a, b) => Date.parse(b.created_at || "") - Date.parse(a.created_at || ""));
@@ -413,12 +450,11 @@ export const api = {
   get: async <T = any>(path: string, params?: Params): Promise<T> => {
     // 1. Entities stored in Supabase SQL + Live Gateway merge (instant read, complete data)
     if (path === "/clients" || path === "/manage/clients") {
-      try {
-        const { data, error } = await supabase.from("smr_clients").select("*").order("id");
-        if (!error && data) return { data } as unknown as T;
-      } catch (e) {
-        console.warn("Supabase clients read error:", e);
-      }
+      const { data, error } = await supabase.from("smr_clients").select("*").order("id");
+      if (!error && data) return { data } as unknown as T;
+      const fallback = await request<{data: any[]}>("GET", path, { params });
+      if (!fallback.data?.length) throw new Error("Client directory unavailable. Please retry.");
+      return fallback as T;
     }
     if (path === "/manage/projects" || path === "/projects") {
       try {
@@ -447,15 +483,8 @@ export const api = {
       }
     }
     if (path === "/vendor/allotments") {
-      try {
-        const { rows, supaOk } = await fetchMergedAllotments();
-        if (rows.length > 0 || supaOk) {
-          return { data: rows } as unknown as T;
-        }
-      } catch (e) {
-        if (vendorSession()) throw e;
-        console.warn("Vendor allotments read error:", e);
-      }
+      const { rows } = await fetchMergedAllotments();
+      return { data: rows } as unknown as T;
     }
 
     // 2. Try Live Gateway (proxied via /gw-api in dev) for external marketplace feed endpoints
@@ -469,7 +498,7 @@ export const api = {
           return live;
         }
       } catch (error) {
-        if (path === "/zamplia/sync" || path === "/zamplia/tnb-status" || path.includes("/TNB-")) throw error;
+        if (path === "/zamplia" || path === "/zamplia/sync" || path === "/zamplia/tnb-status" || path.includes("/TNB-")) throw error;
         // Gateway fallback to Supabase SQL
       }
     }
@@ -506,12 +535,6 @@ export const api = {
       // 4. Vendors
       if (path === "/manage/vendors" || path === "/vendors") {
         const { data, error } = await supabase.from("smr_vendors").select("*").order("id");
-        if (!error && data) return { data } as unknown as T;
-      }
-
-      // 5. Vendor Allotments
-      if (path === "/vendor/allotments") {
-        const { data, error } = await supabase.from("smr_vendor_allotments").select("*").order("id");
         if (!error && data) return { data } as unknown as T;
       }
 
@@ -704,7 +727,7 @@ export const api = {
           speederThresholdPercent: 0.3,
         };
 
-        const { data, error } = await supabase.from("smr_security_policy").select("*");
+        const { data, error } = await supabase.from("smr_security_policy").select("*").neq("key", "vendor_api_keys");
         const policyObj: Record<string, any> = { ...DEFAULT_SECURITY_POLICY };
         if (!error && data) {
           data.forEach((row) => {
@@ -800,13 +823,17 @@ export const api = {
           supabase.from("smr_clients").select("*").order("id"),
           fetchMergedLeads(5000),
           fetchMergedAllotments(),
-          request<{ data?: any[] }>("GET", "/zamplia").catch(() => null),
+          request<{ data?: any[]; supplier_view?: boolean }>("GET", "/zamplia").catch(() => null),
         ]);
 
+        if (vndRes.error || cliRes.error || !allotRes.supaOk || !prjRes.supaOk || !mktRes) {
+          throw new Error("Some report sources are unavailable. Retrying automatically.");
+        }
         const projectsRaw = prjRes.rows || [];
         const vendorsRaw = vndRes.data || [];
         const clientsRaw = cliRes.data || [];
         const allotsRaw = allotRes.rows || [];
+        if (mktRes.supplier_view) throw new Error("Sign in again to refresh private report data.");
         const mktRows = Array.isArray(mktRes?.data) ? mktRes!.data : [];
 
         const reportIds = new Map<string, string>();
@@ -890,7 +917,11 @@ export const api = {
           if (rawCname) {
             return { client_id: rawCid != null ? Number(rawCid) : undefined, client_name: rawCname };
           }
-          return { client_name: "Direct / In-house" };
+          if (/^TNB-/i.test(pid)) {
+            const tnb = clientByCode.get("tnb_global");
+            return { client_id: tnb?.id, client_name: tnb?.client_name || "TNB Global Connect" };
+          }
+          return { client_name: "Unmapped traffic" };
         };
 
         allotsRaw.forEach((a: any) => {
@@ -902,7 +933,7 @@ export const api = {
             studySeedMap.set(k, {
               project_id: pid,
               project_name: m?.survey_name || m?.name || `Study #${pid}`,
-              cpi: Number(m?.cpi ?? 0) || Number(((Number(a.vendor_cpi) || 0) / 0.7).toFixed(2)),
+              cpi: Number(m?.cpi ?? m?.Cpi ?? m?.CPI ?? 0),
               status: a.status || m?.status || "Live",
               client_id: m?.client_id,
               client_name: m?.client_name || m?.client,
@@ -920,7 +951,7 @@ export const api = {
             studySeedMap.set(k, {
               project_id: pid,
               project_name: m?.survey_name || m?.name || l.project_name || `Study #${pid}`,
-              cpi: Number(m?.cpi ?? l.cpi ?? 0),
+              cpi: Number(l.study_cpi || m?.cpi || m?.Cpi || m?.CPI || l.cpi || 0),
               status: m?.status || "Live",
               client_id: m?.client_id ?? l.client_id,
               client_name: m?.client_name ?? m?.client ?? l.client_name,
@@ -955,9 +986,15 @@ export const api = {
             const overquota = pLeads.filter((l: any) => isOverquotaSt(l.status)).length;
             const security = pLeads.filter((l: any) => isSecuritySt(l.status)).length;
             const conv = clicks > 0 ? Number(((completes / clicks) * 100).toFixed(1)) : 0;
-            const cpiVal = Number(p.cpi ?? m?.cpi ?? 0);
+            const completed = pLeads.filter((l: any) => isCompleteSt(l.status));
+            const cpiVal = Number(p.cpi) || Number(m?.cpi ?? m?.Cpi ?? m?.CPI)
+              || Number(pLeads.find((l: any) => Number(l.study_cpi) > 0)?.study_cpi)
+              || Number(completed.find((l: any) => Number(l.cpi) > 0)?.cpi) || 0;
             projectCpiMap.set(pid, cpiVal);
-            const revenue = Number((completes * cpiVal).toFixed(2));
+            const gross = completed.length
+              ? completed.reduce((sum: number, l: any) => sum + (Number(l.cpi) || Number(l.study_cpi) || cpiVal), 0)
+              : completes * cpiVal;
+            const revenue = Number(gross.toFixed(2));
 
             // Vendors used / allotted on this study
             const vMap = new Map<string, any>();
@@ -1026,6 +1063,7 @@ export const api = {
               total_security: security,
               conversion_rate: conv,
               total_revenue: revenue,
+              unpriced_completes: cpiVal > 0 ? 0 : completes,
               last_activity: lastActivity,
               vendors_used: Array.from(vMap.values()),
               devices_used,
@@ -1033,7 +1071,16 @@ export const api = {
           })
           .sort((a: any, b: any) => (b.total_clicks || 0) - (a.total_clicks || 0) || Date.parse(b.last_activity || "") - Date.parse(a.last_activity || ""));
 
-        const clients = clientsRaw.map((c: any) => {
+        // Keep historical traffic in the client rollup after a provider leaves the directory.
+        const reportClients = [...clientsRaw];
+        for (const p of projects) {
+          const label = String(p.client_name || "").trim();
+          if (!p.total_clicks || !label || reportClients.some(c =>
+            (p.client_id != null && Number(p.client_id) === Number(c.id)) ||
+            [c.client_name, c.client_code].some(name => String(name || "").trim().toLowerCase() === label.toLowerCase()))) continue;
+          reportClients.push({ id: p.client_id ?? "history-" + label, client_name: label });
+        }
+        const clients = reportClients.map((c: any) => {
           const cProjects = projects.filter(
             (p: any) =>
               (p.client_id != null && Number(p.client_id) === Number(c.id)) ||
@@ -1123,7 +1170,7 @@ export const api = {
         } as unknown as T;
       }
     } catch (sqlErr) {
-      if (vendorSession() && ["/leads", "/traffic/leads", "/reports/unified", "/dashboard/analytics"].includes(path)) throw sqlErr;
+      if (["/leads", "/traffic/leads", "/reports/unified", "/dashboard/analytics"].includes(path)) throw sqlErr;
       console.warn("Supabase SQL fetch fallback:", sqlErr);
     }
 
@@ -1382,12 +1429,16 @@ export const api = {
           vendor_cpi: Number(a.vendor_cpi) || 0,
           quota_limit: Number(a.quota_limit) || 100,
           entry_link: link,
-          status: "Active",
+          status: a.status || "Active",
           updated_at: new Date().toISOString(),
         };
 
-        // Also sync to Hostinger Live Gateway in background
-        request("POST", "/vendor/allot", { body: { ...a, entry_link: link } }).catch(() => {});
+        // Preserve the panel-specific status independently of the study hold.
+        if (a.editing && !/^(active|live)$/i.test(payload.status)) await setStudyStatus(ref, payload.status, vId);
+        const sync = async () => {
+          await request("POST", "/vendor/allot", { body: { ...a, vmh_id: ref, entry_link: link } });
+          if (a.editing && /^(active|live)$/i.test(payload.status)) await setStudyStatus(ref, payload.status, vId);
+        };
 
         const { data: existing } = await supabase
           .from("smr_vendor_allotments")
@@ -1404,6 +1455,7 @@ export const api = {
             .select()
             .single();
           if (error) throw error;
+          await sync();
           emitRealtimeEvent("smr_vendor_allotments", { eventType: "UPDATE", new: data });
           return { success: true, data, entry_link: link } as unknown as T;
         } else {
@@ -1415,6 +1467,7 @@ export const api = {
             .select()
             .single();
           if (error) throw error;
+          await sync();
           emitRealtimeEvent("smr_vendor_allotments", { eventType: "INSERT", new: data });
           return { success: true, data, entry_link: link } as unknown as T;
         }
@@ -1423,7 +1476,7 @@ export const api = {
       // Security Simulator Check (Real-time fraud evaluator)
       if (path === "/security/simulate-check") {
         const { ip, uid, userAgent, timeTaken, loi, device } = body || {};
-        const { data: policies } = await supabase.from("smr_security_policy").select("*");
+        const { data: policies } = await supabase.from("smr_security_policy").select("*").neq("key", "vendor_api_keys");
         const policy: Record<string, any> = {
           preScreenEnabled: true,
           excludeDuplicates: true,
@@ -1763,6 +1816,7 @@ export const api = {
       }
       if (path === "/security/policy") {
         for (const [k, v] of Object.entries(body)) {
+          if (k === "vendor_api_keys") continue;
           await supabase
             .from("smr_security_policy")
             .upsert({ key: k, name: k, value: v, updated_at: new Date().toISOString() }, { onConflict: "key" });

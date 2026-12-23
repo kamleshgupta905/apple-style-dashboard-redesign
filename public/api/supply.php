@@ -56,6 +56,7 @@ function vmhSupplyStudies(string $vendor, array $assignments, array $manual): ar
             $ref = $study['ref'];
         }
         if (!in_array(strtolower(trim($study['status'] ?? '')), ['live','active'], true)) continue;
+        if (vmhHold($ref, $vendor)) continue;
         $studies[$ref] = [
             'survey_id' => $ref, 'survey_name' => 'VMH Research Study', 'brand' => 'VMH GROUP',
             'cpi' => round((float)($row['vendor_cpi'] ?? 0), 2), 'currency' => 'USD',
@@ -69,6 +70,37 @@ function vmhSupplyStudies(string $vendor, array $assignments, array $manual): ar
     return $studies;
 }
 
+if (($normalizedRoute ?? '') === 'partner/credential') {
+    header('Cache-Control: private, no-store');
+    if ($method !== 'POST' || !vmhStaffInventory(8)) {
+        vmhSupplyReply(403, ['error' => 'Sign in again with vendor integration permission.']);
+    }
+    $code = trim((string)($body['code'] ?? ''));
+    $action = $body['action'] ?? '';
+    if (!$code || !in_array($action, ['copy', 'rotate', 'provision'], true)) vmhSupplyReply(400, ['error' => 'Invalid request.']);
+    $found = vmhSupplyRows('smr_vendors?select=vendor_code&vendor_code=eq.' . rawurlencode($code) . '&limit=1');
+    if (($found[0]['vendor_code'] ?? null) !== $code) vmhSupplyReply(404, ['error' => 'Partner not found.']);
+    $lock = @fopen(vmhRouteCache() . '.credentials.lock', 'c');
+    if (!$lock || !flock($lock, LOCK_EX)) vmhSupplyReply(503, ['error' => 'Please retry.']);
+    $policy = vmhSupplyRows('smr_security_policy?select=value&key=eq.vendor_api_keys&limit=1');
+    $map = $policy[0]['value'] ?? [];
+    if (!is_array($map)) vmhSupplyReply(503, ['error' => 'Key storage unavailable.']);
+    $id = strtolower($code);
+    $current = array_change_key_case($map)[$id] ?? null;
+    if ($action === 'copy') {
+        $key = $current ?? substr(hash('sha256', "vmh-supply-key::{$id}::v1"), 0, 32);
+        vmhSupplyReply(200, ['accessKey' => $key]);
+    }
+    if ($action === 'rotate' || !$current) {
+        foreach ($map as $k => $_) if (strtolower((string)$k) === $id) unset($map[$k]);
+        $map[$code] = bin2hex(random_bytes(16));
+        $saved = vmhSupabaseReq('POST', 'smr_security_policy?on_conflict=key', [
+            'key' => 'vendor_api_keys', 'name' => 'vendor_api_keys', 'value' => (object)$map, 'updated_at' => gmdate('c')
+        ], ['Prefer: resolution=merge-duplicates,return=minimal']);
+        if (!$saved['ok']) vmhSupplyReply(503, ['error' => 'Could not save the key.']);
+    }
+    vmhSupplyReply(200, []);
+}
 if (!str_starts_with($normalizedRoute ?? '', 'supply/')) return;
 header('Cache-Control: private, no-store');
 if ($method !== 'GET') {
@@ -78,6 +110,10 @@ if ($method !== 'GET') {
 if ($normalizedRoute === 'supply/openapi.json') {
     readfile(__DIR__ . '/supply/openapi.json');
     exit;
+}
+if ($normalizedRoute === 'supply/identify') {
+    $vendor = vmhSupplyVendor(strtolower(trim($_SERVER['HTTP_ACCESS_KEY'] ?? '')));
+    vmhSupplyReply(200, ['vendor' => ['vendor_code' => $vendor, 'vendor_name' => $vendor]]);
 }
 if (!preg_match('~^supply/projects(?:/([^/]+))?$~D', $normalizedRoute, $parts)) {
     vmhSupplyReply(404, ['error' => 'Unknown supply endpoint.']);

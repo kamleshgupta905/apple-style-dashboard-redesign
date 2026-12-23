@@ -1000,8 +1000,7 @@ function VendorForm({
       });
       if (!records.savedId && !state?.vendor) {
         try {
-          const { generateAccessKey32, saveVendorApiKeyOverride } = await import("../lib/partnerKey");
-          await saveVendorApiKeyOverride(code, generateAccessKey32());
+          await api.post("/partner/credential", { code, action: "provision" });
         } catch (err) {
           console.warn("Access key auto-provision skipped:", err);
         }
