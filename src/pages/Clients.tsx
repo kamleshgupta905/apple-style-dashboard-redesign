@@ -117,7 +117,7 @@ export function Clients() {
   const tnb = useQuery(async () => {
     if (!q.data?.some(c => c.client_code === "TNB_GLOBAL" && ["Y", "Active"].includes(c.status || ""))) return null;
     return (await api.get<{ data: TnbStatus | null }>("/zamplia/tnb-status")).data;
-  }, [q.data], { poll: 120000 });
+  }, [q.data], { poll: 15000 });
   const [search, setSearch] = useState("");
   const [open, setOpen] = useState<Client | null>(null);
   const [form, setForm] = useState<null | { id?: number; values: typeof blank }>(null);

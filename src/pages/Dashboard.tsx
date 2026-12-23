@@ -1,3 +1,4 @@
+import { TnbInventory } from "../components/TnbInventory";
 import { useMemo } from "react";
 import { ArrowUpRight, CircleDollarSign, Copy, ExternalLink, MousePointerClick, Radio, RefreshCw, Target, TrendingUp } from "lucide-react";
 import { api, deliveredCount, isVendorAccount, type Lead } from "../lib/api";
@@ -270,8 +271,10 @@ export function Dashboard({ userName }: { userName: string }) {
         </div>
       )}
 
+      {!isVendor && can(PERMS.SURVEYS_VIEW) && <TnbInventory />}
+
       {can(PERMS.OVERVIEW_CHARTS) && (
-        <div className="mt-4 grid gap-4 lg:grid-cols-3 lg:mt-5">
+        <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-3 lg:mt-5">
           {/* Study performance */}
           <Card className="anim-fade-up p-5 sm:p-6 lg:col-span-2" style={{ animationDelay: "120ms" }}>
             <SectionTitle

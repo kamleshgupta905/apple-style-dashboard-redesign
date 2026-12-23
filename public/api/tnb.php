@@ -1,6 +1,8 @@
 <?php
 declare(strict_types=1);
 
+require_once __DIR__ . '/tnb-history.php';
+
 // The supplier key stays on the gateway. Never forward it to an editable URL.
 function tnbGet(string $path): array {
     static $key = null;
@@ -24,6 +26,10 @@ function tnbGet(string $path): array {
     $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
     curl_close($ch);
     $data = $raw ? json_decode($raw, true) : null;
+    // PHP decodes both {} and [] as an empty associative array. Only an
+    // explicit list from TNB may clear the entire inventory.
+    if ($path === 'surveys' && ($data['Surveys'] ?? null) === []
+        && !is_array(json_decode($raw)->Surveys ?? null)) return [$code, null];
     return [$code, $code === 200 && empty($data['hasError']) ? $data : null];
 }
 
@@ -49,16 +55,29 @@ function tnbRows(array $client, array $items, array $languages): array {
 }
 
 function tnbFeed(array $client, bool $refresh, &$status): array {
-    $file = sys_get_temp_dir() . '/smr_tnb_inventory_v1.json';
+    $file = sys_get_temp_dir() . '/smr_tnb_inventory_v2.json';
+    // A single worker checks the feed for all open dashboards on this host.
+    $lock = @fopen($file . '.lock', 'c');
+    if ($lock) flock($lock, LOCK_EX);
+    try {
+        return tnbSnapshot($client, $refresh, $status, $file);
+    } finally {
+        if ($lock) fclose($lock);
+    }
+}
+
+function tnbSnapshot(array $client, bool $refresh, &$status, string $file): array {
     $cached = json_decode((string)@file_get_contents($file), true);
     // Retry a failed request quickly. A successful empty allocation is authoritative.
-    $ttl = !empty($cached['status']['ok']) ? 120 : 15;
-    if (!$refresh && is_array($cached) && time() - ($cached['checked'] ?? 0) < $ttl) {
+    // Leave room for network latency within a 15-second dashboard poll.
+    $ttl = !empty($cached['status']['ok']) ? 12 : 15;
+    if (is_array($cached) && time() - ($cached['checked'] ?? 0) < ($refresh ? 2 : $ttl)) {
         $status = $cached['status'];
         return $cached['rows'];
     }
     [$http, $data] = tnbGet('surveys');
-    $items = $data['Surveys'] ?? null;
+    $items = ($data['status'] ?? 'ok') === 'ok' ? ($data['Surveys'] ?? null) : null;
+    if (!is_array($items) || !array_is_list($items)) $items = null;
     $rows = [];
     if (is_array($items)) {
         $langFile = sys_get_temp_dir() . '/smr_tnb_languages.json';
@@ -83,7 +102,7 @@ function tnbFeed(array $client, bool $refresh, &$status): array {
     }
     // TNB can return allocations past their end date. Keep them out of the live router.
     $received = is_array($items) ? count($items) : 0;
-    $ok = is_array($items) && count($rows) === $received;
+    $ok = is_array($items) && count(array_unique(array_column($rows, 'survey_id'))) === $received;
     $closed = [];
     $rows = array_values(array_filter($rows, function ($row) use (&$closed) {
         $end = substr((string)$row['SurveyEndDate'], 0, 10);
@@ -93,9 +112,13 @@ function tnbFeed(array $client, bool $refresh, &$status): array {
         }
         return true;
     }));
+    $checked = time();
+    $recorded = $ok && tnbRecord(array_column($rows, 'survey_id'), $checked);
     $status = [
+        'recorded' => $recorded, 'checked' => $checked,
+        'revision' => hash('sha256', json_encode([$ok, $http, $rows])),
         'http' => $http, 'ok' => $ok, 'received' => $received, 'count' => is_array($items) ? count($rows) : 0,
-        'lastSuccess' => $ok ? time() : ($cached['lastSuccess'] ?? null),
+        'lastSuccess' => $ok ? $checked : ($cached['lastSuccess'] ?? null),
         'expired' => count($closed), 'lastEnd' => $closed ? max($closed) : null,
     ];
     $tmp = tempnam(sys_get_temp_dir(), 'tnb-inventory-');

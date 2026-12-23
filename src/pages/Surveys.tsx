@@ -310,14 +310,16 @@ function AdminSurveys() {
 
   const [staffLoginRequired, setStaffLoginRequired] = useState(false);
   const [tnbNotice, setTnbNotice] = useState("");
+  const seenTnb = useRef<string | null | undefined>(undefined);
   const market = useQuery(async () => {
     const [surveysRes, clientsRes] = await Promise.all([
-      api.get<{ data: any[]; supplier_view?: boolean; tnb?: { ok: boolean; http: number; count: number; expired: number; lastEnd?: string } }>("/zamplia"),
+      api.get<{ data: any[]; supplier_view?: boolean; tnb?: { ok: boolean; http: number; count: number; expired: number; lastEnd?: string; revision?: string } }>("/zamplia"),
       api.get<{ data: Client[] }>("/clients").catch(() => ({ data: [] })),
     ]);
     setStaffLoginRequired(!!surveysRes.supplier_view);
     if (surveysRes.supplier_view) return [];
     const feed = surveysRes.tnb;
+    seenTnb.current = feed?.revision ?? null;
     setTnbNotice(!feed ? "" : feed.ok ? (feed.expired && feed.lastEnd
       ? (feed.expired === 1 ? "TNB sent one survey. It closed on " : feed.expired + " surveys have closed. The last one ended on ")
         + formatDate(feed.lastEnd + "T12:00:00", false) + "."
@@ -359,6 +361,13 @@ function AdminSurveys() {
       return true;
     });
   }, []);
+  // Only reload the full marketplace when TNB's inventory actually changes.
+  useQuery(async () => {
+    if (seenTnb.current === undefined || document.hidden) return null;
+    const { data } = await api.get<{ data: { revision?: string } | null }>("/zamplia/tnb-status");
+    if ((data?.revision ?? null) !== seenTnb.current) await market.reload();
+    return null;
+  }, [], { poll: 15000 });
   const mine = useQuery(async () => (await api.get<{ data: Project[] }>("/manage/projects")).data || [], []);
   const clientsDir = useQuery(async () => (await api.get<{ data: Client[] }>("/clients")).data || [], []);
 
@@ -545,6 +554,15 @@ function Marketplace({
   const { toast } = useFeedback();
   const [search, setSearch] = useState("");
   const [client, setClient] = useState("all");
+  const openTnb = useRef(new URLSearchParams(window.location.hash.split("?")[1]).get("client") === "TNB_GLOBAL");
+  useEffect(() => {
+    if (!openTnb.current) return;
+    const name = registeredClients.find(c => c.client_code === "TNB_GLOBAL")?.client_name;
+    if (name) {
+      openTnb.current = false;
+      setClient(name);
+    }
+  }, [registeredClients]);
   const [status, setStatus] = useState("all");
   const [sortBy, setSortBy] = useState("newest");
   const [selected, setSelected] = useState<Set<string | number>>(new Set());

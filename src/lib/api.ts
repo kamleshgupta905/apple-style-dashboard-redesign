@@ -498,7 +498,7 @@ export const api = {
           return live;
         }
       } catch (error) {
-        if (path === "/zamplia" || path === "/zamplia/sync" || path === "/zamplia/tnb-status" || path.includes("/TNB-")) throw error;
+        if (path === "/zamplia" || path === "/zamplia/sync" || path.startsWith("/zamplia/tnb-") || path.includes("/TNB-")) throw error;
         // Gateway fallback to Supabase SQL
       }
     }
