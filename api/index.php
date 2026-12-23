@@ -38,7 +38,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
 // -------------------------------------------------------------
 $ZAMPLIA_BASE_URL = 'https://surveysupply.zamplia.com/api/v1';
 $ZAMPLIA_API_KEY  = 'RCgqJ2hfoVZdwgPkwGnjMwTIi0CSKQ2u';
-$CACHE_FILE       = sys_get_temp_dir() . '/smr_zamplia_cache.json';
+$CACHE_FILE       = sys_get_temp_dir() . '/smr_zamplia_inventory_v2.json';
 $DATA_DIR         = __DIR__ . '/../data';
 
 if (!is_dir($DATA_DIR)) {
@@ -183,11 +183,14 @@ function zampliaRequest(string $endpoint, array $params = [], string $method = '
 
     $json = json_decode((string)$response, true);
     if ($httpCode >= 200 && $httpCode < 300 && isset($json['success']) && $json['success']) {
-        return [
-            'success' => true,
-            'data' => $json['result']['data'] ?? $json['result'] ?? $json['data'] ?? [],
-            'raw' => $json
-        ];
+        $responseData = $json['result']['data'] ?? $json['result'] ?? $json['data'] ?? [];
+        $result = ['success' => true, 'data' => $responseData, 'raw' => $json];
+        if ($endpoint === '/Surveys/GetAllocatedSurveys' && $responseData === []) {
+            // Associative decoding collapses both {} and [] to an empty PHP array.
+            $object = json_decode((string)$response);
+            $result['explicitEmpty'] = ($object->result->data ?? $object->result ?? $object->data ?? null) === [];
+        }
+        return $result;
     }
 
     return [
@@ -501,6 +504,7 @@ if (str_contains($normalizedRoute, 'vendor/auth')) {
 const VMH_DATA_API = 'https://ggpuufujpameiielimpw.supabase.co/rest/v1/';
 const VMH_DATA_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImdncHV1ZnVqcGFtZWlpZWxpbXB3Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTk2MDUwODcsImV4cCI6MjA3NTE4MTA4N30.qE34BAEDls62iYqQTWzegL7dVsOkoBdzZ94HhQHd1TM';
 require_once __DIR__ . '/tnb.php';
+require_once __DIR__ . '/zamplia-inventory.php';
 require_once __DIR__ . '/study-routing.php';
 
 // -------------------------------------------------------------
@@ -3498,21 +3502,9 @@ function fetchAllMarketplaceSurveys(bool $forceRefresh = false): array {
         }
     }
 
-    $zampliaList = [];
-    if ($zampliaActive) {
-        if (!$forceRefresh && file_exists($CACHE_FILE) && (time() - filemtime($CACHE_FILE) < 120)) {
-            $zampliaList = json_decode((string)file_get_contents($CACHE_FILE), true) ?: [];
-        }
-        if ($forceRefresh || empty($zampliaList)) {
-            $res = zampliaRequest('/Surveys/GetAllocatedSurveys');
-            if ($res['success'] && !empty($res['data'])) {
-                $zampliaList = $res['data'];
-                @file_put_contents($CACHE_FILE, json_encode($zampliaList), LOCK_EX);
-            } elseif (file_exists($CACHE_FILE) && time() - filemtime($CACHE_FILE) < 300) {
-                $zampliaList = json_decode((string)file_get_contents($CACHE_FILE), true) ?: [];
-            }
-        }
-    }
+    $zamplia = $zampliaActive ? zampliaInventory($CACHE_FILE, $forceRefresh)
+        : ['rows' => [], 'status' => ['state' => 'inactive']];
+    $zampliaList = $zamplia['rows'];
 
     $partnerList = [];
     $clientCounts = ['Zamplia Global' => count($zampliaList)];
@@ -3529,7 +3521,7 @@ function fetchAllMarketplaceSurveys(bool $forceRefresh = false): array {
     }
 
     $merged = getMergedSurveysWithDbProjects($zampliaList, $partnerList);
-    return ['merged' => $merged, 'clientCounts' => $clientCounts, 'tnb' => $tnb];
+    return ['merged' => $merged, 'clientCounts' => $clientCounts, 'tnb' => $tnb, 'zamplia' => $zamplia['status']];
 }
 
 if (in_array($normalizedRoute, ['zamplia/tnb-status', 'zamplia/tnb-history'], true)) {
@@ -3577,7 +3569,7 @@ if ($normalizedRoute === 'zamplia' || $normalizedRoute === 'zamplia/surveys') {
     $merged = $res['merged'];
     foreach ($merged as &$row) unset($row['_route_source']);
     unset($row);
-    echo json_encode(['success' => true, 'data' => $merged, 'total' => count($merged), 'clientCounts' => $res['clientCounts'], 'tnb' => $res['tnb']]);
+    echo json_encode(['success' => true, 'data' => $merged, 'total' => count($merged), 'clientCounts' => $res['clientCounts'], 'tnb' => $res['tnb'], 'zamplia' => $res['zamplia'] ?? null]);
     exit;
 }
 
@@ -3594,7 +3586,8 @@ if ($normalizedRoute === 'zamplia/sync') {
         if ($cnt > 0) $parts[] = "{$k}: {$cnt}";
     }
     $msg = 'Synced ' . count($merged) . ' live surveys' . (!empty($parts) ? ' (' . implode(', ', $parts) . ')' : '') . '.';
-    echo json_encode(['success' => true, 'message' => $msg, 'count' => count($merged), 'clientCounts' => $res['clientCounts'], 'tnb' => $res['tnb']]);
+    if (($res['zamplia']['state'] ?? '') === 'unavailable') $msg .= ' Zamplia could not be verified.';
+    echo json_encode(['success' => true, 'message' => $msg, 'count' => count($merged), 'clientCounts' => $res['clientCounts'], 'tnb' => $res['tnb'], 'zamplia' => $res['zamplia'] ?? null]);
     exit;
 }
 
