@@ -51,7 +51,9 @@ function tnbRows(array $client, array $items, array $languages): array {
 function tnbFeed(array $client, bool $refresh, &$status): array {
     $file = sys_get_temp_dir() . '/smr_tnb_inventory_v1.json';
     $cached = json_decode((string)@file_get_contents($file), true);
-    if (!$refresh && is_array($cached) && time() - ($cached['checked'] ?? 0) < 120) {
+    // Retry a failed request quickly. A successful empty allocation is authoritative.
+    $ttl = !empty($cached['status']['ok']) ? 120 : 15;
+    if (!$refresh && is_array($cached) && time() - ($cached['checked'] ?? 0) < $ttl) {
         $status = $cached['status'];
         return $cached['rows'];
     }
@@ -69,6 +71,15 @@ function tnbFeed(array $client, bool $refresh, &$status): array {
             }
         }
         $rows = tnbRows($client, $items, $languages);
+    } elseif ($http === 0 || $http === 429 || $http >= 500) {
+        // Preserve recent inventory for staff reference only. Unverified surveys
+        // are excluded from all live feeds and cannot be launched.
+        if (time() - ($cached['lastSuccess'] ?? 0) < 600) {
+            foreach ($cached['rows'] ?? [] as $row) {
+                $row['status'] = 'Unavailable';
+                $rows[] = $row;
+            }
+        }
     }
     // TNB can return allocations past their end date. Keep them out of the live router.
     $received = is_array($items) ? count($items) : 0;
@@ -83,10 +94,14 @@ function tnbFeed(array $client, bool $refresh, &$status): array {
         return true;
     }));
     $status = [
-        'http' => $http, 'ok' => $ok, 'received' => $received, 'count' => count($rows),
+        'http' => $http, 'ok' => $ok, 'received' => $received, 'count' => is_array($items) ? count($rows) : 0,
+        'lastSuccess' => $ok ? time() : ($cached['lastSuccess'] ?? null),
         'expired' => count($closed), 'lastEnd' => $closed ? max($closed) : null,
     ];
-    @file_put_contents($file, json_encode(['checked' => time(), 'status' => $status, 'rows' => $rows]), LOCK_EX);
+    $tmp = tempnam(sys_get_temp_dir(), 'tnb-inventory-');
+    if ($tmp && file_put_contents($tmp, json_encode(['checked' => time(), 'lastSuccess' => $status['lastSuccess'], 'status' => $status, 'rows' => $rows]), LOCK_EX)) {
+        if (!@rename($tmp, $file)) @unlink($tmp);
+    }
     return $rows;
 }
 

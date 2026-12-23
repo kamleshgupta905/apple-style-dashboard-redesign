@@ -665,11 +665,11 @@ function vmhSupabaseSyncOutcome(array $ctx): array {
     }
 
     // Publish only an opaque invalidation after both stores have finished.
-    @file_put_contents(vmhRouteCache() . '.outcome', bin2hex(random_bytes(12)), LOCK_EX);
+    vmhNotifyChange();
     return ['synced' => $leadSynced, 'already_completed' => $alreadyCompleted];
 }
 
-if (str_starts_with($normalizedRoute, 'supply/')) {
+if ($normalizedRoute === 'partner/credential' || str_starts_with($normalizedRoute, 'supply/')) {
     require __DIR__ . '/supply.php';
 }
 
@@ -1501,7 +1501,7 @@ if ($normalizedRoute === 'auth/login' || $normalizedRoute === 'login') {
     }
     if ($authenticatedUser) {
         require_once __DIR__ . '/compliance.php';
-        complianceLogin($recordUser, $secondary ? (int)$secondary['id'] : 0);
+        complianceLogin($recordUser, $secondary ? (int)$secondary['id'] : 0, $authenticatedUser);
         if ($db && !$secondary) {
             logActivity($db, 'users', $authenticatedUser['id'], 'User Login Successful', ['username' => $authenticatedUser['username']], $authenticatedUser['id']);
         }
@@ -2258,6 +2258,7 @@ if (
     }
 
     $publicId = vmhPublicStudy((string)$surveyId);
+    if (vmhHold($publicId, (string)$vendorId)) vmhUnavailable();
     $marketRoute = preg_match('/^VMH-S[A-F0-9]{18}$/D', $publicId) ? vmhRoute($publicId) : null;
     if ($marketRoute) $surveyId = $marketRoute['id'];
     $clientInfo = detectClientInfo();
@@ -2376,6 +2377,7 @@ if (
             }
         }
     }
+    if ($allotment && in_array(strtolower($allotment['status'] ?? ''), ['pause','paused','closed','inactive'], true)) vmhUnavailable();
     if ($allotment && !empty($allotment['quota_limit']) && ((int)($allotment['complete_count'] ?? 0) >= (int)$allotment['quota_limit'])) {
         $overquotaUrl = "{$appUrl}/survey/callback?status=30&vid=" . urlencode($vendorId) . "&pid=" . urlencode($publicId) . "&reason=vendor_quota_reached&uid=" . urlencode($uid);
         header("Location: {$overquotaUrl}", true, 302);
@@ -3462,6 +3464,15 @@ function getMergedSurveysWithDbProjects($zampliaSurveys = [], $partnerSurveys = 
     if ($tmp && file_put_contents($tmp, json_encode(vmhRouteIndex($result)), LOCK_EX)) {
         if (!@rename($tmp, $file)) @unlink($tmp);
     }
+    // Keep the upstream status intact in the route cache. A local resume must
+    // never reopen a study that the provider has closed.
+    foreach ($result as &$row) {
+        if ($hold = vmhHold($row['vmh_id'])) {
+            $row['vmh_hold'] = true;
+            $row['status'] = $hold;
+        }
+    }
+    unset($row);
     return $result;
 }
 
@@ -6250,6 +6261,14 @@ if ($normalizedRoute === 'leads' || str_starts_with($normalizedRoute, 'leads') |
 
             $whereSql = !empty($where) ? "WHERE " . implode(" AND ", $where) : "";
 
+            // Retain the recorded price after a project leaves live inventory.
+            $rate = in_array('cpi', $leadCols, true) ? 'l.cpi' : 'NULL';
+            $projectRate = 'NULL';
+            try {
+                $projectCols = $db->query("DESCRIBE projects")->fetchAll(PDO::FETCH_COLUMN);
+                if (in_array('cost_per_complete', $projectCols, true)) $projectRate = 'p.cost_per_complete';
+                elseif (in_array('cpi', $projectCols, true)) $projectRate = 'p.cpi';
+            } catch (Throwable $e) {}
             $fromClause = "
                 FROM leads l
                 LEFT JOIN vendor v ON v.vendor_id = l.vendor_id OR v.id = l.vendor_id
@@ -6268,6 +6287,8 @@ if ($normalizedRoute === 'leads' || str_starts_with($normalizedRoute, 'leads') |
                     l.vendor_id as vendor_code,
                     COALESCE(v.name, CONCAT('Vendor ', l.vendor_id)) as vendor_name,
                     l.client_id,
+                    {$rate} as cpi,
+                    {$projectRate} as study_cpi,
                     {$uidExpr} as uid,
                     l.status,
                     {$ipExpr} as ip_address,
@@ -6291,7 +6312,7 @@ if ($normalizedRoute === 'leads' || str_starts_with($normalizedRoute, 'leads') |
                     $lead['project_id'] = vmhPublicStudy((string)$lead['project_id']);
                     $lead['project_name'] = 'VMH Research Study';
                     $lead['client_name'] = 'VMH GROUP';
-                    unset($lead['client_id']);
+                    unset($lead['client_id'], $lead['cpi'], $lead['study_cpi']);
                 }
                 unset($lead);
             }

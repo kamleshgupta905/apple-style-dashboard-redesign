@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/availability.php';
 // The public reference binds an upstream survey number to its source. It is
 // a label, not an access token. Existing VMH project numbers stay unchanged.
 function vmhStudyId(string $id, string $source = 'legacy'): string {
@@ -22,6 +23,7 @@ function vmhRouteIndex(array $studies): array {
             'client' => $study['client_name'] ?? $study['client'] ?? '',
             'client_id' => $study['client_id'] ?? null,
             'country' => $study['country'] ?? '',
+            'cpi' => $study['cpi'] ?? $study['Cpi'] ?? $study['CPI'] ?? $study['cost_per_complete'] ?? null,
             'loi' => $study['loi'] ?? $study['Loi'] ?? null,
             'ir' => $study['ir'] ?? $study['Ir'] ?? null,
             'status' => strtolower(trim((string)($study['status'] ?? 'live'))),
@@ -103,7 +105,8 @@ function vmhRememberStudies(array $studies): void {
         $history = json_decode(stream_get_contents($handle), true) ?: [];
         $now = time();
         foreach ($studies as $ref => $row) {
-            $history[$ref] = ['seen' => $now] + array_intersect_key($row, array_flip(['id','name','client','client_id']));
+            if (empty($row['cpi']) && !empty($history[$ref]['cpi'])) $row['cpi'] = $history[$ref]['cpi'];
+            $history[$ref] = ['seen' => $now] + array_intersect_key($row, array_flip(['id','name','client','client_id','cpi']));
         }
         $history = array_filter($history, fn($row) => $row['seen'] > $now - 90 * 86400);
         $encoded = json_encode($history);
@@ -130,6 +133,17 @@ if ($normalizedRoute === 'survey/staff-studies' && $method === 'POST') {
                 $history ??= json_decode((string)@file_get_contents(vmhStudyHistory()), true) ?: [];
                 $row = $history[$id] ?? null;
             }
+            if (!$row && !str_starts_with($id, 'VMH-S')) {
+                $history ??= json_decode((string)@file_get_contents(vmhStudyHistory()), true) ?: [];
+                if (!isset($byOriginal)) {
+                    $byOriginal = [];
+                    foreach ($history as $ref => $saved) {
+                        $raw = $saved['id'];
+                        $byOriginal[$raw] = array_key_exists($raw, $byOriginal) ? null : $saved + ['ref' => $ref];
+                    }
+                }
+                $row = $byOriginal[$id] ?? null;
+            }
             if (!$row && preg_match('/^VMH-S[A-F0-9]{18}$/D', $id)) {
                 // Older gateway entries already saved the exact public/original pair.
                 $receipts ??= array_column(json_decode((string)@file_get_contents($DATA_DIR . '/leads.json'), true) ?: [], 'project_id', 'vmh_id');
@@ -139,6 +153,7 @@ if ($normalizedRoute === 'survey/staff-studies' && $method === 'POST') {
             $details[$id] = array_filter([
                 'project_id' => $row['id'], 'project_name' => $row['name'], 'client_name' => $row['client'],
                 'client_id' => $row['client_id'] ?? null, 'vmh_id' => $row['ref'] ?? $id,
+                'study_cpi' => $row['cpi'] ?? null,
             ], fn($v) => $v !== '' && $v !== null);
         }
     }
@@ -171,6 +186,7 @@ if ($normalizedRoute === 'survey/launch') {
     header('Referrer-Policy: no-referrer');
     header('Cache-Control: no-store');
     if ($uid === '' || !preg_match('/^VMH-S[A-F0-9]{18}$/D', $pid)) vmhUnavailable();
+    if (vmhHold($pid, (string)($body['vendor'] ?? ''))) vmhUnavailable();
     $study = vmhRoute($pid);
     if (!$study || $study['ref'] !== $pid) vmhUnavailable();
     $url = vmhDestination($study, $uid, $_SERVER['REMOTE_ADDR'] ?? '');
@@ -223,7 +239,7 @@ function vmhSecondaryStaff(string $username, string $password): ?array {
 
 // The SPA and the supplier feed share this gateway. Only a logged-in staff
 // session can receive raw marketplace rows, even when a partner opens the API.
-function vmhStaffInventory(): bool {
+function vmhStaffInventory(int $manage = 0): bool {
     $token = $_SERVER['HTTP_X_SMR_AUTH'] ?? $_SERVER['HTTP_AUTHORIZATION'] ?? '';
     if (!$token || !hash_equals(SMR_SESSION_TOKEN, preg_replace('/^Bearer\s+/i', '', $token))) return false;
     if (empty($_COOKIE['SMRRecords'])) return false;
@@ -231,7 +247,7 @@ function vmhStaffInventory(): bool {
     if (!complianceSession()) return false;
     $uid = (int)($_SESSION['uid'] ?? 0);
     $secondary = (int)($_SESSION['inventory_staff'] ?? 0);
-    $valid = ($_SESSION['until'] ?? 0) > time();
+    $valid = ($_SESSION['until'] ?? 0) > time() && (!$manage || !empty($_SESSION['manage'][$manage]));
     session_write_close();
     if (!$valid) return false;
     if ($secondary > 0) return true;

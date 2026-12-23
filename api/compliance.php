@@ -17,12 +17,22 @@ function complianceSession(): bool {
     ]);
 }
 
-function complianceLogin(int $userId, int $secondaryStaffId = 0): void {
+function complianceLogin(int $userId, int $secondaryStaffId = 0, array $account = []): void {
     if (!complianceSession()) return;
     session_regenerate_id(true);
     $_SESSION = $userId ? ['uid' => $userId, 'until' => time() + 28800] : [];
     if ($secondaryStaffId > 0) {
         $_SESSION = ['inventory_staff' => $secondaryStaffId, 'until' => time() + 28800];
+    }
+    if ($_SESSION && $account) {
+        $permissions = array_map('intval', (array)($account['menu_permissions'] ?? $account['permissions'] ?? []));
+        $admin = !$permissions && in_array((int)($account['role_id'] ?? 0), [1, 4], true);
+        foreach ([7 => 704, 8 => 803] as $module => $action) {
+            $edit = $account['granular_permissions'][$module]['edit'] ?? 1;
+            $_SESSION['manage'][$module] = $admin || ($edit && in_array($action, $permissions, true))
+                || ($edit && in_array($module, $permissions, true)
+                    && !array_filter($permissions, fn($id) => intdiv($id, 100) === $module));
+        }
     }
     session_write_close();
 }
