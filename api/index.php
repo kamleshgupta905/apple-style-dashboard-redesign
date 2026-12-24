@@ -2264,7 +2264,7 @@ if (
     }
 
     $publicId = vmhPublicStudy((string)$surveyId);
-    if (vmhHold($publicId, (string)$vendorId)) vmhUnavailable();
+    if (vmhStudyBlock($publicId, (string)$vendorId)) vmhUnavailable();
     $marketRoute = preg_match('/^VMH-S[A-F0-9]{18}$/D', $publicId) ? vmhRoute($publicId) : null;
     if ($marketRoute) $surveyId = $marketRoute['id'];
     $clientInfo = detectClientInfo();
@@ -3255,7 +3255,7 @@ function normalizeExternalClientSurvey(array $r, array $client): ?array {
 
     $target = (int)($r['totalRequired'] ?? $r['TotalCompleteRequired'] ?? $r['complete_required'] ?? $r['Completes'] ?? $r['n'] ?? $r['remainingN'] ?? $r['quota'] ?? 0);
     $needed = (int)($r['completesNeeded'] ?? $r['remainingN'] ?? $target);
-    $status = trim((string)($r['status'] ?? 'Live'));
+    $status = trim((string)($r['status'] ?? $r['Status'] ?? 'Live'));
     if (strtolower($status) === 'active') $status = 'Live';
 
     return [

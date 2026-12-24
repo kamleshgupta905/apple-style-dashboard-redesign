@@ -26,7 +26,7 @@ function vmhRouteIndex(array $studies): array {
             'cpi' => $study['cpi'] ?? $study['Cpi'] ?? $study['CPI'] ?? $study['cost_per_complete'] ?? null,
             'loi' => $study['loi'] ?? $study['Loi'] ?? null,
             'ir' => $study['ir'] ?? $study['Ir'] ?? null,
-            'status' => strtolower(trim((string)($study['status'] ?? 'live'))),
+            'status' => strtolower(trim((string)($study['status'] ?? $study['Status'] ?? 'live'))),
             'url' => trim((string)($study['live_url'] ?? $study['SurveyUrl'] ?? $study['LiveLink'] ?? '')),
         ];
         // A legacy number that belongs to more than one provider must stop.
@@ -186,7 +186,7 @@ if ($normalizedRoute === 'survey/launch') {
     header('Referrer-Policy: no-referrer');
     header('Cache-Control: no-store');
     if ($uid === '' || !preg_match('/^VMH-S[A-F0-9]{18}$/D', $pid)) vmhUnavailable();
-    if (vmhHold($pid, (string)($body['vendor'] ?? ''))) vmhUnavailable();
+    if (vmhStudyBlock($pid, (string)($body['vendor'] ?? ''))) vmhUnavailable();
     $study = vmhRoute($pid);
     if (!$study || $study['ref'] !== $pid) vmhUnavailable();
     $url = vmhDestination($study, $uid, $_SERVER['REMOTE_ADDR'] ?? '');
@@ -280,7 +280,9 @@ function vmhAllotments(array $rows): array {
         $id = preg_match('~/project/(VMH-S[A-F0-9]{18})(?:\?|$)~', $link, $match)
             ? $match[1] : vmhPublicStudy((string)($row['project_id'] ?? ''));
         $vendor = rawurlencode((string)($row['vendor_id'] ?? ''));
-        $row['entry_link'] = "https://api.vmhgroupsmr.com/vendor/auth/{$vendor}/project/{$id}?uid=[RESPONDENT_ID]";
+        $block = vmhBlockedStatus((string)($row['status'] ?? '')) ?? vmhStudyBlock($id, (string)($row['vendor_id'] ?? ''));
+        $row['status'] = $block ?? 'Live';
+        $row['entry_link'] = $block ? null : "https://api.vmhgroupsmr.com/vendor/auth/{$vendor}/project/{$id}?uid=[RESPONDENT_ID]";
         $row['project_id'] = $id;
         $row['project_name'] = 'VMH Research Study';
         unset($row['client_id'], $row['client_name'], $row['survey_name'], $row['live_url']);
