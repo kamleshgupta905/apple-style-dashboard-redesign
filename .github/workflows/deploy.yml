@@ -34,6 +34,7 @@ jobs:
         run: |
           npm run lint
           node scripts/verify-hooks.mjs
+          node scripts/verify-settlement.mjs
           php -l public/index.php
           php scripts/verify-assignments.php
           php scripts/verify-tnb.php

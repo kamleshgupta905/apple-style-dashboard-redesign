@@ -2,7 +2,7 @@ import { publicStudyId, studyTitle } from "../lib/study";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ArrowUpRight, ChevronDown, Copy, Download, ExternalLink, Link2, Pencil, Plus, RefreshCw, Share2, Trash2, Users } from "lucide-react";
-import { api, setStudyStatus, deliveredCount, isVendorAccount, auth, type Lead, type Client, type Project } from "../lib/api";
+import { api, setStudyStatus, deliveredCount, isCompleteSt, isVendorAccount, auth, type Lead, type Client, type Project } from "../lib/api";
 import { useQuery } from "../lib/useQuery";
 import { entryLink, getPublicOrigin, normalizeSurvey, type NSurvey } from "../lib/data";
 import { exportCSV, formatDate, money, num } from "../lib/utils";
@@ -40,7 +40,7 @@ function VendorAssignedSurveys() {
 
   const vendorsQuery = useQuery(async () => (await api.get<{ data: any[] }>("/vendors")).data || [], []);
   const allotmentsQuery = useQuery(async () => (await api.get<{ data: any[] }>("/vendor/allotments")).data || [], [], { retryMs: 10000 });
-  const outcomes = useQuery(async () => (await api.get<{ data: Lead[] }>("/leads", { limit: 500 })).data || [], [], { retryMs: 10000 });
+  const outcomes = useQuery(async () => (await api.get<{ data: Lead[] }>("/leads", { history: true })).data || [], [], { retryMs: 10000 });
   // Live Supabase Realtime for Vendor allotments, projects & leads
   useRealtime(["smr_projects", "smr_vendor_allotments", "smr_leads"], () => {
     allotmentsQuery.reload();
@@ -387,7 +387,12 @@ function AdminSurveys() {
     if ((data?.revision ?? null) !== seenTnb.current) await market.reload();
     return null;
   }, [], { poll: 15000 });
-  const mine = useQuery(async () => (await api.get<{ data: Project[] }>("/manage/projects")).data || [], []);
+  const mine = useQuery<Project[]>(async () => {
+    const { data } = await api.get<{ data: Project[] }>("/manage/projects");
+    if (!data?.length) return [];
+    const { data: leads } = await api.get<{ data: Lead[] }>("/leads", { history: true });
+    return data.map(p => ({ ...p, total_completes: leads.filter(l => String(l.project_id) === String(p.project_id) && isCompleteSt(l.status)).length }));
+  }, []);
   const clientsDir = useQuery(async () => (await api.get<{ data: Client[] }>("/clients")).data || [], []);
 
   // Live Supabase Realtime + local mutation sync for Studies, Clients, Allotments & Leads
@@ -1456,7 +1461,10 @@ function StudyDetailDrawer({
     if (!study) return [];
     const res = await api.get<{ data: any[] }>("/vendor/allotments");
     const all = res.data || [];
-    return all.filter((a) => a.project_id === study.project_id);
+    const selected = all.filter((a) => a.project_id === study.project_id);
+    if (!selected.length) return [];
+    const { data: leads } = await api.get<{ data: Lead[] }>("/leads", { history: true });
+    return selected.map(a => ({ ...a, complete_count: deliveredCount(a, leads) }));
   }, [study?.project_id]);
 
   useRealtime(["smr_vendor_allotments", "smr_leads"], () => {

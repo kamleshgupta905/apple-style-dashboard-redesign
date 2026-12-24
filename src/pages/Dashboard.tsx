@@ -1,3 +1,4 @@
+import { settlement } from "../lib/settlement";
 import { TnbInventory } from "../components/TnbInventory";
 import { useMemo } from "react";
 import { ArrowUpRight, CircleDollarSign, Copy, ExternalLink, MousePointerClick, Radio, RefreshCw, Target, TrendingUp } from "lucide-react";
@@ -128,13 +129,8 @@ export function Dashboard({ userName }: { userName: string }) {
   const stats = useMemo(() => {
     if (!d) return null;
     if (isVendor) {
-      const leadCompletes = vendorLeads.filter((l) =>
-        ["complete", "completed", "10"].includes(String(l.status).toLowerCase()),
-      ).length;
-      const allotCompletes = myAllots.reduce((acc, a) => acc + deliveredCount(a, vendorLeads), 0);
-      const completes = Math.max(leadCompletes, allotCompletes);
-      const clicks = Math.max(vendorLeads.length, completes);
-      const payout = myAllots.reduce((acc, a) => acc + num(a.complete_count) * num(a.vendor_cpi), 0);
+      const { total_completes: completes, total_payout: payout } = settlement(vendorLeads, myAllots);
+      const clicks = vendorLeads.length;
       const rate = clicks > 0 ? Number(((completes / clicks) * 100).toFixed(1)) : 0;
 
       return {
@@ -153,9 +149,10 @@ export function Dashboard({ userName }: { userName: string }) {
     const payout = vendorsList.reduce((s, v) => s + num(v.total_payout), 0);
     const clicks = num(d.a?.totalClick);
     const completes = num(d.a?.completeLeads);
-    const margin = revenue - payout;
+    const matched = projectsList.some(p => p.matched_completes > 0);
+    const margin = matched ? projectsList.reduce((s,p) => s + num(p.matched_margin), 0) : null;
     return {
-      revenue,
+      revenue: !revenue && projectsList.some(p => p.unpriced_completes) ? null : revenue,
       payout,
       margin,
       clicks,
@@ -170,7 +167,7 @@ export function Dashboard({ userName }: { userName: string }) {
   const kpis = stats && (isVendor ? [
     { label: "My Inbound Clicks", value: stats.clicks, icon: MousePointerClick, tone: "text-purple bg-purple-soft", sub: "Panel traffic" },
     { label: "Delivered Completes", value: stats.completes, icon: Target, tone: "text-green bg-green-soft", sub: "Qualified completes" },
-    { label: "Total Earnings", value: stats.payout, prefix: "$", decimals: 2, icon: CircleDollarSign, tone: "text-accent bg-accent-soft", sub: "Approved payout" },
+    { label: "Total Earnings", value: stats.payout, prefix: "$", decimals: 2, icon: CircleDollarSign, tone: "text-accent bg-accent-soft", sub: "Earned from completes" },
     { label: "Conversion (IR)", value: stats.rate, suffix: "%", decimals: 1, icon: TrendingUp, tone: "text-orange bg-orange-soft", sub: "Incidence rate" },
   ] : [
     { label: "Gross revenue", value: stats.revenue, prefix: "$", decimals: 2, icon: CircleDollarSign, tone: "text-green bg-green-soft", sub: "From delivered completes" },
@@ -211,7 +208,7 @@ export function Dashboard({ userName }: { userName: string }) {
         const studyClicks = vendorLeads.filter(
           (l: any) => String(l.project_id) === String(a.project_id) || String(l.pid) === String(a.project_id)
         ).length;
-        const val = studyClicks || num(a.complete_count) || 0;
+        const val = studyClicks || 0;
         return { label, value: val };
       });
     }
@@ -250,8 +247,8 @@ export function Dashboard({ userName }: { userName: string }) {
         }
       />
 
-      {!isVendor && d?.u?.projects?.some(p => num(p.unpriced_completes) > 0) && (
-        <p role="status" className="mb-3 text-sm text-orange">Revenue and margin are partial. Some completes have no client rate. See Reports for details.</p>
+      {!isVendor && d?.u?.projects?.some(p => num(p.review_count) > 0) && (
+        <p role="status" className="mb-3 text-sm text-orange">Some completes need a client rate or vendor match. Margin includes only completes with both rates. See Reports for details.</p>
       )}
       {(q.error || (isVendor && allotmentsQuery.error)) && <p role="status" className="mb-3 text-sm text-orange">Showing the last successful update. {q.error || allotmentsQuery.error}</p>}
       {/* KPI row */}
@@ -268,7 +265,7 @@ export function Dashboard({ userName }: { userName: string }) {
                   </div>
                   <p className="text-[13px] font-medium text-ink-3">{k.label}</p>
                   <p className="mt-0.5 text-[26px] font-bold leading-tight tracking-tight text-ink sm:text-[30px] tabular">
-                    <CountUp value={k.value} prefix={k.prefix} suffix={k.suffix} decimals={k.decimals} />
+                    {k.value == null ? "—" : <CountUp value={k.value} prefix={k.prefix} suffix={k.suffix} decimals={k.decimals} />}
                   </p>
                   <p className="mt-1 truncate text-[12px] text-ink-3">{k.sub}</p>
                 </Card>

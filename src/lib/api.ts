@@ -9,7 +9,8 @@ import { DEFAULT_COUNTRIES } from "./data";
 
 const BASE: string = (import.meta.env.VITE_API_URL as string | undefined) || "https://api.vmhgroupsmr.com/api";
 
-export const isCompleteSt = (s?: string) => ["complete", "completed", "10"].includes(String(s || "").toLowerCase().trim());
+import { assignedOutcome, classifyOutcomes, isCompleteSt, isTestLead, settlement, voucherOwner, canSettle, sessionVendor } from "./settlement";
+export { isCompleteSt };
 export const isTerminateSt = (s?: string) => ["terminate", "terminates", "terminated", "20"].includes(String(s || "").toLowerCase().trim());
 export const isOverquotaSt = (s?: string) => ["overquota", "quota full", "quotafull", "quota_full", "30"].includes(String(s || "").toLowerCase().trim());
 export const isSecuritySt = (s?: string) => ["security", "security terminate", "quality_terminate", "40", "blocked"].includes(String(s || "").toLowerCase().trim());
@@ -255,7 +256,7 @@ export async function refreshCurrentUser(): Promise<AuthUser | null> {
  */
 async function fetchMergedProjects(params?: Params): Promise<{ rows: any[]; supaOk: boolean }> {
   const [supaRes, gwRes] = await Promise.all([
-    supabase.from("smr_projects").select("*").order("id", { ascending: false }),
+    ledgerRows("smr_projects"),
     request<{ data?: any[] }>("GET", "/manage/projects", { params }).catch(() => null),
   ]);
   const supaRows = !supaRes.error && Array.isArray(supaRes.data) ? supaRes.data : [];
@@ -271,7 +272,7 @@ async function fetchMergedProjects(params?: Params): Promise<{ rows: any[]; supa
     if (key) mergedMap.set(key.toLowerCase(), p);
   });
 
-  return { rows: Array.from(mergedMap.values()), supaOk: !supaRes.error };
+  return { rows: Array.from(mergedMap.values()), supaOk: !supaRes.error && Array.isArray(gwRes?.data) };
 }
 
 export function isVendorAccount(user: AuthUser | null | undefined) {
@@ -301,8 +302,8 @@ export async function setStudyStatus(ref: string, value: string, vendor = "") {
 
 async function fetchMergedAllotments(): Promise<{ rows: any[]; supaOk: boolean }> {
   const [supaRes, vndRes, gwRes] = await Promise.all([
-    supabase.from("smr_vendor_allotments").select("*").order("id", { ascending: false }),
-    supabase.from("smr_vendors").select("vendor_code, vendor_name"),
+    ledgerRows("smr_vendor_allotments"),
+    ledgerRows("smr_vendors", "vendor_code, vendor_name"),
     request<{ data?: any[] }>("GET", "/vendor/allotments").catch(() => null),
   ]);
   const supaRows = !supaRes.error && Array.isArray(supaRes.data) ? supaRes.data : [];
@@ -367,15 +368,23 @@ async function fetchMergedAllotments(): Promise<{ rows: any[]; supaOk: boolean }
   return { rows, supaOk: !supaRes.error };
 }
 
-// The outcome can arrive before the allocation counter. Reconcile the display
-// per assignment without writing to billing or counting the same result twice.
 export function deliveredCount(allot: Allotment, leads: Lead[]) {
-  const vendor = String(allot.vendor_id).trim().toLowerCase();
-  const assigned = Date.parse(allot.created_at);
-  const completed = leads.filter(l => String(l.vendor_code).trim().toLowerCase() === vendor
-    && l.project_id === allot.project_id && isCompleteSt(l.status)
-    && (!Number.isFinite(assigned) || Date.parse(l.created_at) >= assigned)).length;
-  return Math.max(Number(allot.complete_count) || 0, completed);
+  return leads.filter(l => isCompleteSt(l.status) && assignedOutcome(allot, l)).length;
+}
+
+// Read a consistent, ordered history instead of treating a capped first page as the ledger.
+async function ledgerRows(table: string, columns = "*") {
+  const data: any[] = [];
+  for (;;) {
+    const page = await supabase.from(table).select(columns, { count: "exact" })
+      .order("id", { ascending: true }).range(data.length, data.length + 999);
+    if (page.error || !page.data || (!page.data.length && data.length < (page.count ?? 0))) {
+      throw new Error("Incomplete payment or traffic history. Please retry.");
+    }
+    data.push(...page.data);
+    if (page.count == null ? page.data.length < 1000 : data.length >= page.count) break;
+  }
+  return { data, error: null };
 }
 
 function normalizeLeadRow(l: any) {
@@ -392,19 +401,19 @@ function normalizeLeadRow(l: any) {
   };
 }
 
-async function fetchMergedLeads(limit = 500): Promise<{ rows: any[]; supaOk: boolean }> {
+async function fetchMergedLeads(limit = Infinity): Promise<{ rows: any[]; supaOk: boolean }> {
   const vendor = vendorSession();
   const [supaRes, gwRes] = await Promise.all([
-    supabase.from("smr_leads").select("*").order("id", { ascending: false }).limit(limit),
-    request<{ data: any[]; total?: number }>("GET", "/leads", { params: { limit } }),
+    ledgerRows("smr_leads"),
+    request<{ data: any[]; total?: number }>("GET", "/leads", { params: { limit: 500 } }),
   ]);
   if (supaRes.error || !Array.isArray(supaRes.data)) throw new Error("Traffic data could not be refreshed.");
   const supaRows = supaRes.data.map(normalizeLeadRow);
   if (!Array.isArray(gwRes.data)) throw new Error("Gateway traffic unavailable.");
   const gwRows = gwRes.data.map(normalizeLeadRow);
-  while (gwRows.length && gwRows.length < Math.min(limit, gwRes.total ?? 0)) {
-    const next = await request<{data: any[]}>("GET", "/leads", { params: { limit, offset: gwRows.length } });
-    if (!next.data?.length) break;
+  while (gwRows.length < (gwRes.total ?? 0)) {
+    const next = await request<{data: any[]}>("GET", "/leads", { params: { limit: 500, offset: gwRows.length } });
+    if (!next.data?.length) throw new Error("Incomplete traffic history.");
     gwRows.push(...next.data.map(normalizeLeadRow));
   }
 
@@ -446,12 +455,13 @@ async function fetchMergedLeads(limit = 500): Promise<{ rows: any[]; supaOk: boo
     if (i == null) rows.push(lead);
     else if (isPendingSt(rows[i].status) || isCompleteSt(lead.status)) {
       const original = rows[i];
-      rows[i] = { ...original, ...lead, cpi: Number(lead.cpi) || original.cpi,
+      rows[i] = { ...original, ...lead, is_test: isTestLead(original) || isTestLead(lead),
+        created_at: Date.parse(original.created_at) < Date.parse(lead.created_at) ? original.created_at : lead.created_at,
         study_cpi: Number(lead.study_cpi) || original.study_cpi };
-    }
+    } else if (isTestLead(lead)) rows[i].is_test = true;
   }
-  rows.sort((a, b) => Date.parse(b.created_at || "") - Date.parse(a.created_at || ""));
-  return { rows: rows.slice(0, limit), supaOk: !supaRes.error };
+  const safeRows = vendor ? rows.map(r => ({ ...r, cpi: undefined, client_cpi: undefined, study_cpi: undefined })) : rows;
+  return { rows: classifyOutcomes(safeRows).slice(0, limit), supaOk: true };
 }
 
 export const api = {
@@ -484,10 +494,10 @@ export const api = {
     }
     if (path === "/manage/vendors" || path === "/vendors") {
       try {
-        const { data, error } = await supabase.from("smr_vendors").select("*").order("vendor_name");
+        const { data, error } = await ledgerRows("smr_vendors");
         if (!error && data) return { data } as unknown as T;
       } catch (e) {
-        console.warn("Supabase vendors read error:", e);
+        throw new Error("Vendor directory unavailable. Please retry.");
       }
     }
     if (path === "/vendor/allotments") {
@@ -548,7 +558,7 @@ export const api = {
 
       // 6. Traffic Leads (Supabase + Gateway merged)
       if (path === "/leads" || path === "/traffic/leads") {
-        const limit = Number(params?.limit) || 500;
+        const limit = params?.history ? Infinity : Number(params?.limit) || 500;
         const { rows: normalized, supaOk } = await fetchMergedLeads(limit);
         if (normalized.length > 0 || supaOk) {
           const total = normalized.length;
@@ -580,21 +590,24 @@ export const api = {
       // 7. Payments (Supabase + Gateway merged)
       if (path === "/payments" || path === "/finance/payments") {
         const [supaRes, gwRes] = await Promise.all([
-          supabase.from("smr_payments").select("*").order("id", { ascending: false }),
-          request<{ data?: any[] }>("GET", "/payments").catch(() => null),
+          ledgerRows("smr_payments"),
+          request<{ data: any[]; total?: number }>("GET", "/payments", { params: { limit: 500 } }),
         ]);
-        const supaRows = !supaRes.error && Array.isArray(supaRes.data) ? supaRes.data : [];
-        const gwRows = Array.isArray(gwRes?.data) ? gwRes!.data : [];
-
+        if (!Array.isArray(gwRes?.data)) throw new Error("Payment history unavailable.");
+        const gateway = gwRes.data;
+        while (gateway.length < (gwRes.total || 0)) {
+          const next = await request<{ data: any[] }>("GET", "/payments", { params: { limit: 500, offset: gateway.length } });
+          if (!next.data?.length) throw new Error("Incomplete payment history.");
+          gateway.push(...next.data);
+        }
         const mergedMap = new Map<string, any>();
-        gwRows.forEach((p: any, idx: number) => {
-          const key = String(p.invoice_code || p.id || `gw-${idx}`).toLowerCase().trim();
-          mergedMap.set(key, p);
-        });
-        supaRows.forEach((p: any, idx: number) => {
-          const key = String(p.invoice_code || p.id || `supa-${idx}`).toLowerCase().trim();
-          mergedMap.set(key, p);
-        });
+        for (const [source, rows] of [["gateway", gateway], ["supabase", supaRes.data]] as const) {
+          for (const p of rows) {
+            const invoice = String(p.invoice_code || p.payment_id || "").toLowerCase().trim();
+            const key = invoice ? JSON.stringify([invoice, p.vendor_code || p.vendor_id]) : source + "-" + p.id;
+            mergedMap.set(key, { ...p, invoice_code: p.invoice_code || p.payment_id, payment_source: source });
+          }
+        }
         const data = Array.from(mergedMap.values()).sort(
           (a, b) => Date.parse(b.created_at || "") - Date.parse(a.created_at || ""),
         );
@@ -774,7 +787,7 @@ export const api = {
       // 10. Dashboard Analytics & Unified Reports (100% Real Live Data)
       if (path === "/dashboard/analytics") {
         const [leadsRes, prjRes, vndRes] = await Promise.all([
-          fetchMergedLeads(2000),
+          fetchMergedLeads(),
           fetchMergedProjects(),
           supabase.from("smr_vendors").select("id, status"),
         ]);
@@ -819,17 +832,24 @@ export const api = {
 
       if (path === "/reports/unified") {
         if (vendorSession()) {
-          const [leads, vendors] = await Promise.all([fetchMergedLeads(5000), supabase.from("smr_vendors").select("vendor_code, vendor_name")]);
-          const from = params?.fromDate ? Date.parse(String(params.fromDate)) : -Infinity;
-          const to = params?.toDate ? Date.parse(String(params.toDate)) + 86400000 : Infinity;
-          return { data: { clients: [], projects: [], vendors: vendors.data || [],
-            leads: leads.rows.filter(l => !l.created_at || (Date.parse(l.created_at) >= from && Date.parse(l.created_at) < to)) } } as unknown as T;
+          const [history, directory, assignments] = await Promise.all([
+            fetchMergedLeads(), ledgerRows("smr_vendors", "id,vendor_code,vendor_name,email"), fetchMergedAllotments(),
+          ]);
+          const from = params?.fromDate ? Date.parse(params.fromDate + "T00:00:00") : -Infinity;
+          const to = params?.toDate ? Date.parse(params.toDate + "T23:59:59.999") : Infinity;
+          const me = sessionVendor(auth.user(), directory.data);
+          if (!me) throw new Error("Could not match this vendor account. Please contact VMH GROUP.");
+          const code = String(me.vendor_code).toLowerCase().trim();
+          const leads = history.rows.filter(l => code && String(l.vendor_code).toLowerCase().trim() === code).filter(l => !l.created_at || (Date.parse(l.created_at) >= from && Date.parse(l.created_at) <= to));
+          const { total_payout, total_completes, missing_vendor_rate } = settlement(leads, assignments.rows);
+          const vendors = [{ id: me.id, vendor_code: me.vendor_code, vendor_name: me.vendor_name, total_payout, total_completes, missing_vendor_rate }];
+          return { data: { clients: [], projects: [], vendors, leads } } as unknown as T;
         }
         const [prjRes, vndRes, cliRes, leadsRes, allotRes, mktRes] = await Promise.all([
           fetchMergedProjects(),
-          supabase.from("smr_vendors").select("*").order("id"),
+          ledgerRows("smr_vendors"),
           supabase.from("smr_clients").select("*").order("id"),
-          fetchMergedLeads(5000),
+          fetchMergedLeads(),
           fetchMergedAllotments(),
           request<{ data?: any[]; supplier_view?: boolean }>("GET", "/zamplia").catch(() => null),
         ]);
@@ -840,7 +860,8 @@ export const api = {
         const projectsRaw = prjRes.rows || [];
         const vendorsRaw = vndRes.data || [];
         const clientsRaw = cliRes.data || [];
-        const allotsRaw = allotRes.rows || [];
+        const registered = new Set(vendorsRaw.map(v => String(v.vendor_code || v.vendor_id || "").trim().toLowerCase()).filter(Boolean));
+        const allotsRaw = allotRes.rows.filter(a => registered.has(String(a.vendor_id || "").trim().toLowerCase()));
         if (mktRes.supplier_view) throw new Error("Sign in again to refresh private report data.");
         const mktRows = Array.isArray(mktRes?.data) ? mktRes!.data : [];
 
@@ -887,7 +908,10 @@ export const api = {
         const mktCountByClient = new Map<string, number>();
         mktRows.forEach((m: any) => {
           const sid = String(m.survey_id ?? m.SurveyId ?? m.surveyId ?? m.project_id ?? m.id ?? "").trim();
-          if (sid) mktMap.set(sid.toLowerCase(), m);
+          if (sid) {
+            const key = sid.toLowerCase();
+            mktMap.set(key, mktMap.has(key) ? null : m);
+          }
           if (m.vmh_id) mktMap.set(String(m.vmh_id).toLowerCase(), m);
           const mc = String(m.client_name ?? m.client ?? "").toLowerCase().trim();
           if (mc) mktCountByClient.set(mc, (mktCountByClient.get(mc) || 0) + 1);
@@ -959,7 +983,7 @@ export const api = {
             studySeedMap.set(k, {
               project_id: pid,
               project_name: m?.survey_name || m?.name || l.project_name || `Study #${pid}`,
-              cpi: Number(l.study_cpi || m?.cpi || m?.Cpi || m?.CPI || l.cpi || 0),
+              cpi: Number(l.study_cpi || m?.cpi || m?.Cpi || m?.CPI || 0),
               status: m?.status || "Live",
               client_id: m?.client_id ?? l.client_id,
               client_name: m?.client_name ?? m?.client ?? l.client_name,
@@ -968,14 +992,15 @@ export const api = {
           }
         });
 
-        const projectCpiMap = new Map<string, number>();
-        const allotCpiMap = new Map<string, number>();
-        allotsRaw.forEach((a: any) => {
-          allotCpiMap.set(
-            `${String(a.vendor_id || "").toLowerCase().trim()}::${String(a.project_id || "").toLowerCase().trim()}`,
-            Number(a.vendor_cpi) || 0,
-          );
-        });
+        const manualRates = new Map(projectsRaw.map(p => [String(p.project_id || p.id).toLowerCase(), p.cost_per_complete ?? p.cpi]));
+        const clientRate = (l: any) => {
+          const pid = String(l.project_id).toLowerCase();
+          const offer = l.vmh_id ? clientStudies.get(l.vmh_id) : mktMap.get(pid);
+          if (offer && (!l.client_id || !offer.client_id || String(l.client_id) === String(offer.client_id))) {
+            return offer.cpi ?? offer.Cpi ?? offer.CPI;
+          }
+          return mktMap.has(pid) || /^VMH-S/i.test(l.vmh_id || pid) ? undefined : manualRates.get(pid);
+        };
 
         const projects = Array.from(studySeedMap.values())
           .map((p: any) => {
@@ -987,22 +1012,13 @@ export const api = {
             const m = mktMap.get(pidLow);
 
             const clicks = pLeads.length || (!fromMs && !toMs ? Number(p.total_clicks) || 0 : 0);
-            const completes =
-              pLeads.filter((l: any) => isCompleteSt(l.status)).length ||
-              (!fromMs && !toMs ? Math.max(Number(p.total_completes) || 0, pAllots.reduce((s: number, a: any) => s + (Number(a.complete_count) || 0), 0)) : 0);
+            const amounts = settlement(pLeads, pAllots, clientRate);
+            const completes = amounts.total_completes;
             const terminates = pLeads.filter((l: any) => isTerminateSt(l.status)).length;
             const overquota = pLeads.filter((l: any) => isOverquotaSt(l.status)).length;
             const security = pLeads.filter((l: any) => isSecuritySt(l.status)).length;
             const conv = clicks > 0 ? Number(((completes / clicks) * 100).toFixed(1)) : 0;
-            const completed = pLeads.filter((l: any) => isCompleteSt(l.status));
-            const cpiVal = Number(p.cpi) || Number(m?.cpi ?? m?.Cpi ?? m?.CPI)
-              || Number(pLeads.find((l: any) => Number(l.study_cpi) > 0)?.study_cpi)
-              || Number(completed.find((l: any) => Number(l.cpi) > 0)?.cpi) || 0;
-            projectCpiMap.set(pid, cpiVal);
-            const gross = completed.length
-              ? completed.reduce((sum: number, l: any) => sum + (Number(l.cpi) || Number(l.study_cpi) || cpiVal), 0)
-              : completes * cpiVal;
-            const revenue = Number(gross.toFixed(2));
+            const cpiVal = Number(p.cost_per_complete || p.cpi || m?.cpi || m?.Cpi || m?.CPI || 0);
 
             // Vendors used / allotted on this study
             const vMap = new Map<string, any>();
@@ -1016,7 +1032,7 @@ export const api = {
                 quota_limit: Number(a.quota_limit) || 0,
                 vendor_cpi: Number(a.vendor_cpi) || 0,
                 clicks: 0,
-                completes: Number(a.complete_count) || 0,
+                completes: 0,
                 terminates: 0,
                 security: 0,
                 last_activity: a.updated_at || a.created_at || null,
@@ -1065,13 +1081,11 @@ export const api = {
               client_name: resolvedCli.client_name,
               cpi: cpiVal,
               total_clicks: clicks,
-              total_completes: completes,
+              ...amounts,
               total_terminates: terminates,
               total_overquota: overquota,
               total_security: security,
               conversion_rate: conv,
-              total_revenue: revenue,
-              unpriced_completes: cpiVal > 0 ? 0 : completes,
               last_activity: lastActivity,
               vendors_used: Array.from(vMap.values()),
               devices_used,
@@ -1123,36 +1137,13 @@ export const api = {
         const vendors = vendorsRaw.map((v: any) => {
           const vCode = String(v.vendor_code || v.vendor_id || v.id);
           const vCodeLower = vCode.toLowerCase().trim();
-          const vNameLower = String(v.vendor_name || v.name || "").toLowerCase().trim();
-          const vAllots = allotsRaw.filter((a: any) => {
-            const avid = String(a.vendor_id || "").toLowerCase().trim();
-            const avname = String(a.vendor_name || "").toLowerCase().trim();
-            return avid === vCodeLower || (vNameLower && avname === vNameLower);
-          });
-          const vLeads = leads.filter((l: any) => {
-            const lvc = String(l.vendor_code || l.vendor || "").toLowerCase().trim();
-            const lvn = String(l.vendor_name || "").toLowerCase().trim();
-            return lvc === vCodeLower || (vNameLower && lvn === vNameLower);
-          });
-          const completeLeads = vLeads.filter((l: any) => isCompleteSt(l.status));
-          const completes = completeLeads.length || (!fromMs && !toMs ? vAllots.reduce((s: number, a: any) => s + (Number(a.complete_count) || 0), 0) : 0);
+          const vAllots = allotsRaw.filter(a => String(a.vendor_id).toLowerCase().trim() === vCodeLower);
+          const vLeads = leads.filter(l => String(l.vendor_code).toLowerCase().trim() === vCodeLower);
+          const { total_payout, total_completes: completes, missing_vendor_rate } = settlement(vLeads, vAllots);
           const clicks = Math.max(vLeads.length, completes);
           const terminates = vLeads.filter((l: any) => isTerminateSt(l.status)).length;
           const securityTerminates = vLeads.filter((l: any) => isSecuritySt(l.status)).length;
           const conv = clicks > 0 ? Number(((completes / clicks) * 100).toFixed(1)) : 0;
-
-          let payout = 0;
-          if (completeLeads.length > 0) {
-            payout = completeLeads.reduce((s: number, l: any) => {
-              const allotCpi = allotCpiMap.get(`${vCodeLower}::${String(l.project_id || "").toLowerCase().trim()}`);
-              if (allotCpi && allotCpi > 0) return s + allotCpi;
-              const projCpi = projectCpiMap.get(String(l.project_id)) || 0;
-              const share = (Number(v.cpi_percentage ?? v.rev_share) || 70) / 100;
-              return s + (Number(v.cpi) > 0 ? Number(v.cpi) : projCpi * share);
-            }, 0);
-          } else if (!fromMs && !toMs) {
-            payout = vAllots.reduce((s: number, a: any) => s + (Number(a.complete_count) || 0) * (Number(a.vendor_cpi) || 0), 0);
-          }
 
           return {
             ...v,
@@ -1164,7 +1155,7 @@ export const api = {
             total_terminates: terminates,
             security_terminates: securityTerminates,
             conversion_rate: conv,
-            total_payout: Number(payout.toFixed(2)),
+            total_payout, missing_vendor_rate,
           };
         });
 
@@ -1178,7 +1169,7 @@ export const api = {
         } as unknown as T;
       }
     } catch (sqlErr) {
-      if (["/leads", "/traffic/leads", "/reports/unified", "/dashboard/analytics"].includes(path)) throw sqlErr;
+      if (["/payments", "/finance/payments", "/leads", "/traffic/leads", "/reports/unified", "/dashboard/analytics"].includes(path)) throw sqlErr;
       console.warn("Supabase SQL fetch fallback:", sqlErr);
     }
 
@@ -1666,6 +1657,11 @@ export const api = {
       // 6. Payments
       if (path === "/payments/create") {
         const p = body;
+        if (vendorSession() || !p.vendor_id || !Number.isFinite(Number(p.amount)) || Number(p.amount) <= 0 || p.status && p.status !== "Pending") {
+          throw new Error("Choose a registered vendor and a positive amount for a pending voucher.");
+        }
+        const directory = await ledgerRows("smr_vendors", "vendor_code,vendor_name");
+        if (!voucherOwner(p, directory.data)) throw new Error("Verify the vendor code before recording this voucher.");
         let vendorName = p.vendor_name;
         if (!vendorName && p.vendor_id) {
           const { data: vMatch } = await supabase
@@ -1676,7 +1672,7 @@ export const api = {
           vendorName = vMatch?.vendor_name || p.vendor_id;
         }
         const payload: any = {
-          invoice_code: p.invoice_code || `INV-${Date.now().toString().slice(-6)}`,
+          invoice_code: p.invoice_code || `INV-${Date.now()}`,
           vendor_name: vendorName || p.vendor_id || "Vendor",
           vendor_id: p.vendor_id || null,
           project_name: p.project_name || null,
@@ -1692,14 +1688,24 @@ export const api = {
         return { success: true, data } as unknown as T;
       }
       if (path === "/payments/update-status") {
-        const { error } = await supabase.from("smr_payments").update({ status: body.status }).eq("id", body.id);
-        if (error) throw error;
+        const previous = body.voucher;
+        if (vendorSession() || previous?.id !== body.id || previous.payment_source !== "supabase" ||
+            !["Rejected", "Paid"].includes(body.status) || previous.status !== "Pending" ||
+            (body.status === "Paid" && !canSettle(previous))) throw new Error("This voucher cannot be settled.");
+        const directory = await ledgerRows("smr_vendors", "vendor_code,vendor_name");
+        if (!previous.vendor_id || !voucherOwner(previous, directory.data)) throw new Error("Check this vendor before settlement.");
+        let query = supabase.from("smr_payments").update({ status: body.status })
+          .eq("id", body.id).eq("vendor_id", previous.vendor_id).eq("status", "Pending").eq("amount", previous.amount);
+        if (body.status === "Paid") query = query.gt("amount", 0);
+        const { data, error } = await query.select("id").maybeSingle();
+        if (error || !data) throw new Error("Voucher changed or unavailable. Refresh before trying again.");
         emitRealtimeEvent("smr_payments", { eventType: "UPDATE" });
         return { success: true } as unknown as T;
       }
       if (path === "/payments/delete") {
-        const { error } = await supabase.from("smr_payments").delete().eq("id", body.id);
-        if (error) throw error;
+        if (vendorSession() || body.source !== "supabase") throw new Error("Read-only voucher.");
+        const { data, error } = await supabase.from("smr_payments").delete().eq("id", body.id).neq("status", "Paid").select("id").maybeSingle();
+        if (error || !data) throw new Error("Voucher changed or unavailable. Refresh before trying again.");
         emitRealtimeEvent("smr_payments", { eventType: "DELETE" });
         return { success: true } as unknown as T;
       }
@@ -2017,6 +2023,7 @@ export interface Client {
 }
 
 export interface Lead {
+  excluded?: string;
   id: number;
   client_id?: string | number;
   client_name?: string;

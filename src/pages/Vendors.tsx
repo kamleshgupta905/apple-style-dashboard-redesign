@@ -1,3 +1,4 @@
+import { deliveredCount } from "../lib/api";
 import { publicStudyId } from "../lib/study";
 import { RecordFields, useRecords, useVendorFilter } from "../components/Compliance";
 import { useMemo, useState, useEffect } from "react";
@@ -93,12 +94,11 @@ export function Vendors() {
   useRealtime(["smr_vendors", "smr_vendor_allotments", "smr_leads", "smr_projects"], () => q.reload());
 
   const q = useQuery(async () => {
-    const [mv, uni, al, cl, ld] = await Promise.all([
+    const [mv, uni, al, cl] = await Promise.all([
       api.get<{ data: Vendor[] }>("/manage/vendors", { limit: 500 }).catch(() => ({ data: [] as Vendor[] })),
-      api.get<{ data: { vendors: any[]; leads?: any[] } }>("/reports/unified").catch(() => ({ data: { vendors: [] as any[], leads: [] as any[] } })),
+      api.get<{ data: { vendors: any[]; leads?: any[] } }>("/reports/unified"),
       api.get<{ data: Allotment[] }>("/vendor/allotments"),
       api.get<{ data: any[] }>("/clients").catch(() => ({ data: [] as any[] })),
-      api.get<{ data: any[] }>("/leads", { limit: 5000 }).catch(() => ({ data: [] as any[] })),
     ]);
     const map = new Map<string, VRow>();
     const blank = (code: string, name: string): VRow => ({
@@ -124,7 +124,7 @@ export function Vendors() {
     // Clean allotments: remove dummy vendor allotments
     const realAllotments = (al.data || []).filter(
       (a) => !DUMMY_CODES.has(a.vendor_id)
-    );
+    ).map(a => ({ ...a, complete_count: deliveredCount(a, uni.data.leads || []) }));
 
     (mv.data || []).forEach((v) => {
       const code = String(v.vendor_code || v.vendor_id || v.id);
@@ -178,70 +178,12 @@ export function Vendors() {
       }
     });
 
-    // Live recomputation from real-time leads & allotments so clicks, completes, conversion & payout update immediately
-    const allLeads = Array.isArray(ld.data) && ld.data.length > 0 ? ld.data : (uni.data?.leads || []);
-    const isCompleteLead = (st: any) => ["10", "complete", "completed", "success"].includes(String(st || "").toLowerCase().trim());
-    const isTermLead = (st: any) => ["20", "terminate", "terminated", "terminates", "screenout", "disqualified"].includes(String(st || "").toLowerCase().trim());
-
+    // Use the same completed sessions and vendor rates as Reports and Payments.
     for (const [code, row] of map.entries()) {
-      const codeLow = code.toLowerCase().trim();
-      const nameLow = row.name.toLowerCase().trim();
-
-      const vAllots = realAllotments.filter((a) => {
-        const avid = String(a.vendor_id || "").toLowerCase().trim();
-        const avname = String(a.vendor_name || "").toLowerCase().trim();
-        return avid === codeLow || (nameLow && avname === nameLow);
-      });
-
-      const allotCpiByStudy = new Map<string, number>();
-      vAllots.forEach((a) => {
-        allotCpiByStudy.set(String(a.project_id || "").toLowerCase().trim(), num(a.vendor_cpi, 0));
-      });
-
-      const vLeads = allLeads.filter((l: any) => {
-        const lvc = String(l.vendor_code || l.vendor || l.vendor_id || "").toLowerCase().trim();
-        const lvn = String(l.vendor_name || "").toLowerCase().trim();
-        return (
-          lvc === codeLow ||
-          (nameLow && (lvc === nameLow || lvn === nameLow || lvn === `vendor ${codeLow}`))
-        );
-      });
-
-      const compLeads = vLeads.filter((l: any) => isCompleteLead(l.status));
-      const termLeads = vLeads.filter((l: any) => isTermLead(l.status));
-      const allotCompletes = vAllots.reduce((s, a) => s + num(a.complete_count, 0), 0);
-      const allotClicks = vAllots.reduce((s, a) => s + num((a as any).click_count ?? (a as any).clicks, 0), 0);
-
-      const finalCompletes = Math.max(row.completes, compLeads.length, allotCompletes);
-      const finalClicks = Math.max(row.clicks, vLeads.length, allotClicks, finalCompletes);
-      const finalTerminates = Math.max(row.terminates, termLeads.length);
-      const finalStudies = vAllots.length || row.studies;
-      const finalConv = finalClicks > 0 ? Number(((finalCompletes / finalClicks) * 100).toFixed(1)) : 0;
-
-      let leadPayout = 0;
-      compLeads.forEach((l: any) => {
-        const pidKey = String(l.project_id || "").toLowerCase().trim();
-        const cpiFromAllot = allotCpiByStudy.get(pidKey) || 0;
-        const fallbackCpi = num(l.vendor_cpi ?? l.cpi, num(row.cpi, 0));
-        leadPayout += cpiFromAllot > 0 ? cpiFromAllot : fallbackCpi;
-      });
-      const allotPayout = vAllots.reduce((s, a) => s + num(a.complete_count, 0) * num(a.vendor_cpi, 0), 0);
-      const finalPayout = Number(Math.max(row.payout, leadPayout, allotPayout).toFixed(2));
-      const avgAllotCpi =
-        vAllots.length > 0
-          ? Number((vAllots.reduce((s, a) => s + num(a.vendor_cpi, 0), 0) / vAllots.length).toFixed(2))
-          : num(row.cpi, 0);
-
-      map.set(code, {
-        ...row,
-        studies: finalStudies,
-        clicks: finalClicks,
-        completes: finalCompletes,
-        terminates: finalTerminates,
-        conv: finalConv,
-        payout: finalPayout,
-        avgCpi: finalCompletes > 0 ? Number((finalPayout / finalCompletes).toFixed(2)) : avgAllotCpi,
-      });
+      const assigned = realAllotments.filter(a => String(a.vendor_id).toLowerCase() === code.toLowerCase());
+      row.studies = assigned.length;
+      row.avgCpi = row.completes ? Number((row.payout / row.completes).toFixed(2))
+        : assigned.length ? assigned.reduce((sum, a) => sum + num(a.vendor_cpi), 0) / assigned.length : num(row.cpi);
     }
 
     const activeAllotments = realAllotments.filter(

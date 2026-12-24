@@ -1,3 +1,4 @@
+import { settlement } from "../lib/settlement";
 import { useMemo, useState } from "react";
 import { ChevronRight, Download, Eye, Globe, Laptop, Layers, Users } from "lucide-react";
 import {
@@ -156,13 +157,13 @@ export function Reports() {
       .map((p) => {
         const pLeads = scopedLeads.filter((l) => String(l.project_id) === String(p.project_id));
         const allot = allotMap.get(String(p.project_id));
-        const completes = pLeads.filter((l) => isCompleteSt(l.status)).length || (!from && !to ? num(allot?.complete_count) : 0);
+        const completes = pLeads.filter((l) => isCompleteSt(l.status)).length;
         const clicks = Math.max(pLeads.length, completes);
         const terminates = pLeads.filter((l) => isTerminateSt(l.status)).length;
         const overquota = pLeads.filter((l) => isOverquotaSt(l.status)).length;
         const conv = clicks > 0 ? Number(((completes / clicks) * 100).toFixed(1)) : 0;
         const vendorCpi = num(allot?.vendor_cpi);
-        const vendorPayout = Number((completes * vendorCpi).toFixed(2));
+        const vendorPayout = settlement(pLeads, allot ? [allot] : []).total_payout;
         return {
           ...p,
           client_name: "VMH GROUP",
@@ -183,13 +184,13 @@ export function Reports() {
       .map((a: any) => {
         const pid = String(a.project_id);
         const pLeads = scopedLeads.filter((l) => String(l.project_id) === pid);
-        const completes = Math.max(pLeads.filter((l) => isCompleteSt(l.status)).length, !from && !to ? num(a.complete_count) : 0);
+        const completes = pLeads.filter((l) => isCompleteSt(l.status)).length;
         const clicks = Math.max(pLeads.length, completes);
         const terminates = pLeads.filter((l) => isTerminateSt(l.status)).length;
         const overquota = pLeads.filter((l) => isOverquotaSt(l.status)).length;
         const conv = clicks > 0 ? Number(((completes / clicks) * 100).toFixed(1)) : 0;
         const vendorCpi = num(a.vendor_cpi);
-        const vendorPayout = Number((completes * vendorCpi).toFixed(2));
+        const vendorPayout = settlement(pLeads, [a]).total_payout;
         return {
           project_id: pid,
           project_name: `Study #${pid}`,
@@ -214,16 +215,8 @@ export function Reports() {
       const vendor = normKey(v.vendor_code || v.vendor_id);
       const leads = scopedLeads.filter(l => normKey(l.vendor_code) === vendor || normKey(l.vendor_name) === normKey(v.vendor_name));
       const assignments = (allotsQuery.data || []).filter(a => normKey(a.vendor_id) === vendor);
-      const completed = leads.filter(l => isCompleteSt(l.status));
-      const byStudy = new Map<string, number>();
-      for (const l of completed) byStudy.set(l.project_id, (byStudy.get(l.project_id) || 0) + 1);
-      let payout = 0;
-      for (const a of assignments) {
-        const count = Math.max(byStudy.get(a.project_id) || 0, from || to ? 0 : num(a.complete_count));
-        byStudy.set(a.project_id, count);
-        payout += count * num(a.vendor_cpi);
-      }
-      const completes = [...byStudy.values()].reduce((sum, count) => sum + count, 0);
+      const completes = num(v.total_completes);
+      const payout = num(v.total_payout);
       const clicks = Math.max(leads.length, completes);
       return { ...v, vendor_id: v.vendor_code, assigned_projects: assignments.length,
         total_clicks: clicks, total_completes: completes, total_payout: payout,
@@ -237,13 +230,18 @@ export function Reports() {
 
   const totals = useMemo(() => {
     if (!d) return null;
+    const sum = (field: string) => scopedProjects.reduce((s, p) => s + num(p[field]), 0);
+    const paired = sum("matched_completes");
+    const base = sum("matched_revenue");
+    const margin = sum("matched_margin");
     const revenue = scopedProjects.reduce((s, p) => s + num(p.total_revenue), 0);
     const payout = scopedVendors.reduce((s, v) => s + num(v.total_payout), 0);
     return {
       revenue,
       payout,
-      margin: revenue - payout,
-      marginPct: revenue ? ((revenue - payout) / revenue) * 100 : 0,
+      margin: paired ? margin : null,
+      marginPct: base ? 100 * margin / base : null,
+      review: sum("review_count"), paired,
       unpriced: scopedProjects.reduce((s, p) => s + num(p.unpriced_completes), 0),
       completes: scopedProjects.reduce((s, p) => s + num(p.total_completes), 0),
     };
@@ -297,12 +295,7 @@ export function Reports() {
     } else {
       entityTitle = item.vendor_name || item.vendor_id;
       const vCodeLower = normKey(item.vendor_id || item.vendor_code || item.id);
-      const vNameLower = normKey(item.vendor_name || item.name);
-      entityLeads = scopedLeads.filter((l) => {
-        const lvc = normKey(l.vendor_code);
-        const lvn = normKey(l.vendor_name);
-        return (vCodeLower && lvc === vCodeLower) || (vNameLower && lvn === vNameLower);
-      });
+      entityLeads = scopedLeads.filter(l => normKey(l.vendor_code) === vCodeLower);
     }
 
     const filtered = entityLeads.filter((l) => matchMetric(l.status, metric));
@@ -714,9 +707,9 @@ export function Reports() {
           { l: "Security blocks", v: scopedVendors.reduce((s, v) => s + num(v.security_terminates), 0), d: 0, tone: "text-orange" },
         ]
       : [
-          { l: "Gross revenue", v: totals.revenue, p: "$", d: 2 },
+          { l: "Gross revenue", v: totals.unpriced && !totals.revenue ? null : totals.revenue, p: "$", d: 2 },
           { l: "Vendor payable", v: totals.payout, p: "$", d: 2 },
-          { l: "Net margin", v: totals.margin, p: "$", d: 2, tone: "text-green" },
+          { l: "Net margin", v: totals.margin, p: "$", d: 2, tone: (totals.margin ?? 0) < 0 ? "text-red" : "text-green" },
           { l: "Margin rate", v: totals.marginPct, s: "%", d: 1 },
         ]);
 
@@ -752,9 +745,24 @@ export function Reports() {
         }
       />
 
-      {!!totals?.unpriced && !isVendor && <p role="status" className="mb-3 text-sm text-orange">
-        Revenue and margin are partial. {totals.unpriced} completed responses have no recorded client rate.
-      </p>}
+      {!isVendor && totals && (
+        <details className="mb-4 rounded-xl border border-line bg-surface p-3 text-sm">
+          <summary className="cursor-pointer font-medium">
+            {totals.paired} priced · {totals.review} for review · {scopedLeads.filter(l => l.excluded).length} excluded
+          </summary>
+          <p className="mt-2 text-ink-3">Margin uses client CPI minus the assigned vendor CPI on each matched complete. Revenue and payout include known rates only.</p>
+          <p className="mt-1">Excluded from totals · {["Test", "Duplicate", "Unverified"].map(reason =>
+            reason + " " + scopedLeads.filter(l => l.excluded === reason).length).join(" · ")}</p>
+          <div className="mt-2 max-h-48 overflow-auto">
+            {scopedProjects.filter(p => p.total_completes).map(p => (
+              <p key={p.project_id} className="py-1 tabular-nums">
+                #{p.project_id} · {p.total_completes} complete{p.total_completes === 1 ? "" : "s"} · {p.unpriced_completes} missing client CPI · {p.missing_vendor_rate} missing vendor or rate
+                {p.matched_completes > 0 && " · Margin " + money(p.matched_margin)}
+              </p>
+            ))}
+          </div>
+        </details>
+      )}
       {(q.error || allotsQuery.error) && <p role="status" className="mb-3 text-sm text-orange">Showing the last successful report. {q.error || allotsQuery.error}</p>}
       <div className="stagger mb-5 grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-4">
         {(tiles || Array.from({ length: 4 }).map(() => null)).map((k, i) => (
@@ -763,7 +771,7 @@ export function Reports() {
               <>
                 <p className="text-[13px] font-medium text-ink-3">{k.l}</p>
                 <p className={`mt-0.5 text-[24px] font-bold tracking-tight tabular-nums sm:text-[28px] ${(k as any).tone || ""}`}>
-                  <CountUp value={k.v} prefix={(k as any).p} suffix={(k as any).s} decimals={k.d} />
+                  {k.v == null ? "—" : <CountUp value={k.v} prefix={(k as any).p} suffix={(k as any).s} decimals={k.d} />}
                 </p>
               </>
             ) : (
@@ -957,7 +965,7 @@ export function Reports() {
                       <div className="min-w-0">
                         <p className="max-w-[220px] truncate font-semibold text-ink">{s.project_name}</p>
                         <p className="font-mono text-[11px] text-ink-3">
-                          #{s.project_id} · CPI {money(s.cpi)}
+                          #{s.project_id} · CPI {num(s.cpi) > 0 ? money(s.cpi) : "—"}
                         </p>
                       </div>
                     ),
@@ -1144,7 +1152,7 @@ export function Reports() {
         title={detailStudy ? `${detailStudy.project_name} (#${detailStudy.project_id})` : ""}
         subtitle={
           detailStudy
-            ? `Client: ${detailStudy.client_name || "Direct"} · CPI ${money(detailStudy.cpi)} · Last Update: ${detailStudy.last_activity ? formatDate(detailStudy.last_activity) : "—"}`
+            ? `Client: ${detailStudy.client_name || "Direct"} · CPI ${num(detailStudy.cpi) > 0 ? money(detailStudy.cpi) : "—"} · Last Update: ${detailStudy.last_activity ? formatDate(detailStudy.last_activity) : "—"}`
             : ""
         }
         footer={

@@ -1,4 +1,5 @@
-import { publicStudyId } from "../lib/study";
+import { assignedProjectId, marketRef, publicStudyId } from "../lib/study";
+import { isTestUid } from "../lib/settlement";
 import { useState, useMemo, useEffect, useRef } from "react";
 import {
   CheckCircle2,
@@ -230,8 +231,15 @@ export function SurveyCallback() {
       }
 
       // 1D. Record Lead and Study Outcome in DB
+      if (isTest || isTestUid(uid) || params.get("preview") === "1" || params.get("preview_mode") === "1") {
+        setVerifying(false);
+        setIsRouting(false);
+        setCountdown(null);
+        return;
+      }
       if (outcomeIsComplete) {
-        await recordStudyComplete(resolvedPid, resolvedVid, uid);
+        const trackedPid = marketRef(publicId) ? publicId : await assignedProjectId(resolvedPid);
+        await recordStudyComplete(trackedPid, resolvedVid, uid);
       } else {
         await recordStudyDisqualify(
           resolvedPid,

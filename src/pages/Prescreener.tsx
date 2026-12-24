@@ -90,12 +90,13 @@ function SurveySession() {
     }
   }, [params, pid, publicId]);
   const rawUid = params.get("uid") || "";
+  const preview = ["test", "simulate", "preview", "preview_mode"].some(k => params.get(k) === "1");
   const uid = useMemo(
-    () =>
+    () => preview && !/^TEST/i.test(rawUid) ? "TEST_" + (rawUid || Date.now()) :
       rawUid && rawUid !== "[RESPONDENT_ID]" && rawUid !== "%5BRESPONDENT_ID%5D"
         ? rawUid
         : `RESP_${Math.random().toString(36).substring(2, 10).toUpperCase()}`,
-    [rawUid]
+    [rawUid, preview]
   );
   const exitKey = "smr:age-exit:" + JSON.stringify([pid, uid]);
   const [status, setStatus] = useState<"terms" | "checking" | "screening" | "connecting" | "disqualified" | "blocked" | "underage" | "unavailable">(() => {

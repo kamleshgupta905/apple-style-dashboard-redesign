@@ -85,7 +85,7 @@ export function Leads() {
 
   const q = useQuery(
     async () => {
-      const r = await api.get<{ data: Lead[]; summary: Summary }>("/leads", { limit: 500 });
+      const r = await api.get<{ data: Lead[]; summary: Summary }>("/leads", { history: true });
       return { leads: r.data || [], summary: r.summary };
     },
     [],

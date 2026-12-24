@@ -1,5 +1,6 @@
+import { canSettle, voucherOwner, sessionVendor } from "../lib/settlement";
 import { useEffect, useMemo, useState } from "react";
-import { Check, Download, Pause, Plus, Receipt, Trash2, X } from "lucide-react";
+import { Check, Download, Plus, Receipt, Trash2, X } from "lucide-react";
 import { api, isVendorAccount, type Payment, type Project, type Vendor } from "../lib/api";
 import { useQuery } from "../lib/useQuery";
 import { useRealtime } from "../lib/useRealtime";
@@ -60,7 +61,7 @@ export function Payments() {
   const q = useQuery(() => api.get<PaymentsRes>("/payments"), [], { poll: 30000 });
   const vendorsQuery = useQuery(async () => (await api.get<{ data: Vendor[] }>("/manage/vendors")).data || [], []);
   const unifiedVendorsQuery = useQuery(
-    async () => (await api.get<{ data: { vendors: any[] } }>("/reports/unified").catch(() => ({ data: { vendors: [] } }))).data?.vendors || [],
+    async () => (await api.get<{ data: { vendors: any[] } }>("/reports/unified")).data?.vendors || [],
     [],
     { poll: 30000 },
   );
@@ -74,139 +75,41 @@ export function Payments() {
   const [filter, setFilter] = useState("all");
   const [vendorFilter, setVendorFilter] = useState("all");
   const [search, setSearch] = useState("");
+  const [reviewSearch, setReviewSearch] = useState("");
   const [creating, setCreating] = useState(false);
   const [prefill, setPrefill] = useState<{ vendor: string; amount: string; remarks: string } | null>(null);
 
   const registeredVendors = vendorsQuery.data || [];
 
-  const uName = normKey(user?.username);
-  const rName = normKey(user?.name);
-  const uEmail = normKey(user?.email);
-  const uVendorCode = normKey(user?.vendor_code || user?.vendor_id || user?.supplier_id);
-
-  // Match logged-in vendor against registered Vendors directory
-  const matchedVendor = useMemo(() => {
-    if (!isVendor) return null;
-    return registeredVendors.find((v) => {
-      const vc = normKey(v.vendor_code || v.vendor_id);
-      const vn = normKey(v.vendor_name || v.name);
-      const ve = normKey(v.email);
-      const vid = normKey(v.id);
-      return (
-        (uVendorCode && (vc === uVendorCode || vid === uVendorCode || vn === uVendorCode)) ||
-        (vc && (vc === uName || vc === rName)) ||
-        (vn && (vn === uName || vn === rName)) ||
-        (ve && uEmail && ve === uEmail)
-      );
-    }) || null;
-  }, [isVendor, registeredVendors, uVendorCode, uName, rName, uEmail]);
-
-  // All valid identifier tokens for the logged-in vendor
-  const vendorIdentifiers = useMemo(() => {
-    const set = new Set<string>();
-    if (uVendorCode) set.add(uVendorCode);
-    if (user?.vendor_code) set.add(normKey(user.vendor_code));
-    if (user?.vendor_id) set.add(normKey(user.vendor_id));
-    if (user?.supplier_id) set.add(normKey(user.supplier_id));
-    if (matchedVendor) {
-      if (matchedVendor.vendor_code) set.add(normKey(matchedVendor.vendor_code));
-      if (matchedVendor.vendor_id) set.add(normKey(matchedVendor.vendor_id));
-      if (matchedVendor.vendor_name) set.add(normKey(matchedVendor.vendor_name));
-      if (matchedVendor.name) set.add(normKey(matchedVendor.name));
-      if (matchedVendor.id != null) set.add(normKey(matchedVendor.id));
-    }
-    if (uName) set.add(uName);
-    if (rName) set.add(rName);
-    return set;
-  }, [uVendorCode, user, matchedVendor, uName, rName]);
-
-  // Lookup map from any registered vendor identifier -> canonical vendor record
-  const registeredVendorMap = useMemo(() => {
-    const map = new Map<string, Vendor>();
-    registeredVendors.forEach((v) => {
-      [v.vendor_code, v.vendor_id, v.vendor_name, v.name, v.id != null ? String(v.id) : ""].forEach((k) => {
-        const nk = normKey(k);
-        if (nk) map.set(nk, v);
-      });
-    });
-    return map;
-  }, [registeredVendors]);
-
-  const paymentMatchesVendor = (p: Payment, keys: Set<string>) => {
-    if (keys.size === 0) return false;
-    return [p.vendor_code, p.vendor_id, p.vendor_name].some((val) => {
-      const k = normKey(val);
-      return k !== "" && keys.has(k);
-    });
-  };
-
-  const selectedVendorKeys = useMemo(() => {
-    if (isVendor || vendorFilter === "all") return null;
-    const selectedVendor = registeredVendors.find((v) => (v.vendor_code || v.vendor_id || String(v.id)) === vendorFilter);
-    const keys = new Set<string>();
-    if (selectedVendor) {
-      [selectedVendor.vendor_code, selectedVendor.vendor_id, selectedVendor.vendor_name, selectedVendor.name, selectedVendor.id]
-        .map(normKey)
-        .filter(Boolean)
-        .forEach((k) => keys.add(k));
-    } else {
-      keys.add(normKey(vendorFilter));
-    }
-    return keys;
-  }, [isVendor, vendorFilter, registeredVendors]);
-
-  // Scope payments strictly to valid/registered vendors (and to current vendor when logged in as Vendor)
-  const vendorScopedList = useMemo(() => {
-    const rawList = q.data?.data || [];
-    if (vendorsQuery.loading && !vendorsQuery.data) return [];
-
-    let scoped = rawList;
-    if (isVendor) {
-      scoped = rawList.filter((p) => paymentMatchesVendor(p, vendorIdentifiers));
-    } else if (registeredVendors.length > 0) {
-      scoped = rawList.filter((p) =>
-        [p.vendor_code, p.vendor_id, p.vendor_name].some((val) => {
-          const k = normKey(val);
-          return k !== "" && registeredVendorMap.has(k);
-        }),
-      );
-    } else {
-      scoped = [];
-    }
-
-    if (selectedVendorKeys) {
-      scoped = scoped.filter((p) => paymentMatchesVendor(p, selectedVendorKeys));
-    }
-
-    return scoped;
-  }, [q.data, vendorsQuery.loading, vendorsQuery.data, isVendor, vendorIdentifiers, registeredVendors, registeredVendorMap, selectedVendorKeys]);
+  const matchedVendor = isVendor ? sessionVendor(user, registeredVendors) : null;
+  const owner = (p: Payment) => voucherOwner(p, registeredVendors);
+  const selectedCode = isVendor ? normKey(matchedVendor?.vendor_code || matchedVendor?.vendor_id)
+    : vendorFilter === "all" ? null : normKey(vendorFilter);
+  const vendorScopedList = useMemo(() => (q.data?.data || []).filter(p => {
+    const code = voucherOwner(p, registeredVendors);
+    return !!code && (selectedCode === null || code === selectedCode);
+  }), [q.data, registeredVendors, selectedCode]);
+  const unmatched = isVendor ? [] : (q.data?.data || []).filter(p => !owner(p))
+    .sort((a, b) => num(b.amount) - num(a.amount));
+  const reviewTotal = (status: string) => unmatched.filter(p => normKey(p.status) === status)
+    .reduce((sum, p) => sum + num(p.amount ?? p.payout_amount), 0);
 
   // Compute live earned/accrued balances from real-time completed leads & allotments
   const accruedBalances = useMemo<AccruedVendorBalance[]>(() => {
     const uni = unifiedVendorsQuery.data || [];
     if (uni.length === 0) return [];
     const amt = (p: Payment) => num(p.amount ?? p.payout_amount);
-    const activeVouchers = (q.data?.data || []).filter((p) => normKey(p.status) !== "rejected");
+    const activeVouchers = vendorScopedList.filter(p => ["paid", "pending"].includes(normKey(p.status)) && amt(p) > 0);
 
     return uni
       .map((v: any) => {
         const code = String(v.vendor_code || v.vendor_id || v.id || "").trim();
         const name = String(v.vendor_name || v.name || code).trim();
         const earned = Number(num(v.total_payout).toFixed(2));
-        const completes = num(v.total_completes);
-        const keys = new Set<string>([normKey(code), normKey(name), normKey(v.id)].filter(Boolean));
-
-        if (isVendor) {
-          const matchesMe = Array.from(keys).some((k) => vendorIdentifiers.has(k));
-          if (!matchesMe) return null;
-        }
-        if (selectedVendorKeys) {
-          const matchesFilter = Array.from(keys).some((k) => selectedVendorKeys.has(k));
-          if (!matchesFilter) return null;
-        }
-
+        const completes = num(v.total_completes) - num(v.missing_vendor_rate);
+        if (selectedCode !== null && normKey(code) !== selectedCode) return null;
         const vouchered = activeVouchers
-          .filter((p) => paymentMatchesVendor(p, keys))
+          .filter(p => voucherOwner(p, registeredVendors) === normKey(code))
           .reduce((s, p) => s + amt(p), 0);
         const unbilled = Math.max(0, Number((earned - vouchered).toFixed(2)));
         if (unbilled <= 0) return null;
@@ -221,13 +124,13 @@ export function Payments() {
         };
       })
       .filter((x): x is AccruedVendorBalance => x !== null && x.unbilled > 0);
-  }, [unifiedVendorsQuery.data, q.data, isVendor, vendorIdentifiers, selectedVendorKeys]);
+  }, [unifiedVendorsQuery.data, vendorScopedList, registeredVendors, selectedCode]);
 
   // Recompute KPI totals and chart counts strictly from scoped vouchers + live accrued completes
   const summary = useMemo(() => {
     const amt = (p: Payment) => num(p.amount ?? p.payout_amount);
     const paidRows = vendorScopedList.filter((p) => normKey(p.status) === "paid");
-    const pendingRows = vendorScopedList.filter((p) => normKey(p.status) === "pending");
+    const pendingRows = vendorScopedList.filter((p) => normKey(p.status) === "pending" && amt(p) > 0);
     const rejectedRows = vendorScopedList.filter((p) => normKey(p.status) === "rejected");
     const totalPaid = paidRows.reduce((s, p) => s + amt(p), 0);
     const totalPendingVouchers = pendingRows.reduce((s, p) => s + amt(p), 0);
@@ -256,11 +159,18 @@ export function Payments() {
     );
   }, [vendorScopedList, filter, search]);
 
-  if (q.error && !q.data) return <ErrorState message={q.error} onRetry={q.reset} />;
+  const issue = q.error || vendorsQuery.error || unifiedVendorsQuery.error;
+  if (issue) return <ErrorState message={issue} onRetry={() => { q.reset(); vendorsQuery.reset(); unifiedVendorsQuery.reset(); }} />;
+  if (!q.data || !vendorsQuery.data || !unifiedVendorsQuery.data) return <p role="status">Checking vouchers and completed studies…</p>;
+  if (isVendor && !selectedCode) return <p role="status">We could not match your vendor account. Please contact VMH GROUP.</p>;
 
   const setStatus = async (p: Payment, status: string) => {
     try {
-      await api.post("/payments/update-status", { id: p.id, status });
+      if (isVendor || !owner(p) || (status === "Paid" && !canSettle(p))) return;
+      if (!(await confirm({ title: status === "Paid" ? "Mark this voucher paid?" : "Reject this voucher?",
+        message: [p.invoice_code, p.vendor_name, money(p.amount), status === "Paid" ? "Confirm that payment has already been sent." : ""].join(" · "),
+        confirmLabel: status === "Paid" ? "Mark paid" : "Reject" }))) return;
+      await api.post("/payments/update-status", { id: p.id, status, voucher: p });
       toast(`Marked as ${status}`);
       q.reload();
     } catch (e: any) {
@@ -270,7 +180,7 @@ export function Payments() {
   const remove = async (p: Payment) => {
     if (!(await confirm({ title: "Delete this voucher?", message: "The payment record is permanently removed.", confirmLabel: "Delete", danger: true }))) return;
     try {
-      await api.post("/payments/delete", { id: p.id });
+      await api.post("/payments/delete", { id: p.id, source: p.payment_source });
       toast("Voucher deleted");
       q.reload();
     } catch (e: any) {
@@ -279,23 +189,20 @@ export function Payments() {
   };
 
   const resolveVendorLabel = (p: Payment) => {
-    const matched =
-      registeredVendorMap.get(normKey(p.vendor_code)) ||
-      registeredVendorMap.get(normKey(p.vendor_id)) ||
-      registeredVendorMap.get(normKey(p.vendor_name));
+    const matched = registeredVendors.find(v => normKey(v.vendor_code || v.vendor_id) === owner(p));
     if (matched) {
       const name = matched.vendor_name || matched.name || "";
       const code = matched.vendor_code || matched.vendor_id || "";
       return name && code && name !== code ? `${name} (${code})` : name || code;
     }
-    return p.vendor_name || p.vendor_code || p.vendor_id || "—";
+    return [p.vendor_name, p.vendor_code || p.vendor_id].filter(Boolean).join(" · ") || "—";
   };
 
   const amount = (p: Payment) => num(p.amount ?? p.payout_amount);
   const cols: Column<Payment>[] = [
     { key: "id", header: "Voucher", primary: true, render: (p) => <span className="font-mono text-[13px] font-semibold">{p.invoice_code || `PAY-${String(p.id).padStart(4, "0")}`}</span> },
     { key: "vendor", header: "Vendor", render: (p) => resolveVendorLabel(p) },
-    { key: "project", header: "Study", render: (p) => <span className="block max-w-[200px] truncate">{p.project_name || p.project_id || "—"}</span> },
+    { key: "project", header: "Study", render: (p) => <span className="block max-w-[200px] truncate">{isVendor ? "VMH Research Study" : p.project_name || p.project_id || "—"}</span> },
     { key: "amount", header: "Amount", align: "right", sortValue: amount, render: (p) => <span className="font-semibold tabular-nums">{money(amount(p))}</span> },
     { key: "status", header: "Status", render: (p) => <StatusBadge status={p.status} /> },
     { key: "created_at", header: "Created", hideMobile: true, render: (p) => <span className="text-ink-3">{formatDate(p.created_at, false)}</span> },
@@ -305,10 +212,9 @@ export function Payments() {
       align: "right",
       render: (p) => (
         <div className="flex justify-end gap-1.5">
-          {can(PERMS.PAYMENTS_APPROVE) && p.status !== "Paid" && <Button size="sm" variant="tinted" icon={<Check size={14} />} onClick={() => setStatus(p, "Paid")}>Settle</Button>}
-          {can(PERMS.PAYMENTS_APPROVE) && p.status !== "Pending" && <Button size="sm" variant="secondary" aria-label="Put on hold" icon={<Pause size={14} />} onClick={() => setStatus(p, "Pending")} />}
-          {can(PERMS.PAYMENTS_APPROVE) && p.status !== "Rejected" && <Button size="sm" variant="secondary" aria-label="Reject" icon={<X size={14} />} onClick={() => setStatus(p, "Rejected")} />}
-          {can(PERMS.PAYMENTS_DELETE) && <Button size="sm" variant="dangerSoft" aria-label="Delete" icon={<Trash2 size={14} />} onClick={() => remove(p)} />}
+          {!isVendor && can(PERMS.PAYMENTS_APPROVE) && p.vendor_id && canSettle(p) && <Button size="sm" variant="tinted" icon={<Check size={14} />} onClick={() => setStatus(p, "Paid")}>Settle</Button>}
+          {!isVendor && can(PERMS.PAYMENTS_APPROVE) && p.vendor_id && p.payment_source === "supabase" && p.status === "Pending" && <Button size="sm" variant="secondary" aria-label="Reject" icon={<X size={14} />} onClick={() => setStatus(p, "Rejected")} />}
+          {!isVendor && p.payment_source === "supabase" && p.status !== "Paid" && can(PERMS.PAYMENTS_DELETE) && <Button size="sm" variant="dangerSoft" aria-label="Delete" icon={<Trash2 size={14} />} onClick={() => remove(p)} />}
         </div>
       ),
     },
@@ -331,14 +237,14 @@ export function Payments() {
                   exportCSV(
                     "vendor-payments",
                     ["Voucher", "Vendor", "Study", "Amount", "Status", "Method", "Remarks", "Created"],
-                    rows.map((p) => [p.invoice_code || `PAY-${p.id}`, resolveVendorLabel(p), p.project_name || p.project_id, amount(p), p.status, p.payment_method, p.remarks, p.created_at]),
+                    rows.map((p) => [p.invoice_code || `PAY-${p.id}`, resolveVendorLabel(p), isVendor ? "VMH Research Study" : p.project_name || p.project_id, amount(p), p.status, p.payment_method, isVendor ? "" : p.remarks, p.created_at]),
                   )
                 }
               >
                 Export
               </Button>
             )}
-            {can(PERMS.PAYMENTS_RECORD) && (
+            {!isVendor && can(PERMS.PAYMENTS_RECORD) && (
               <Button
                 icon={<Plus size={16} />}
                 onClick={() => {
@@ -397,8 +303,8 @@ export function Payments() {
         <Card className="mb-5 overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3 sm:px-5">
             <div>
-              <h3 className="text-[14.5px] font-semibold text-ink">Unbilled Accrued Payouts (Live Completes)</h3>
-              <p className="text-[12px] text-ink-3">Real-time earnings calculated from completed surveys not yet recorded into a voucher.</p>
+              <h3 className="text-[14.5px] font-semibold text-ink">Earnings awaiting a voucher</h3>
+              <p className="text-[12px] text-ink-3">Assigned vendor CPI × eligible completes, less paid and pending vouchers.</p>
             </div>
             <Badge tone="orange">{money(summary.totalUnbilled)} due</Badge>
           </div>
@@ -439,10 +345,20 @@ export function Payments() {
         </Card>
       )}
 
+      {unmatched.length > 0 && (
+        <details className="mb-5 rounded-xl border border-line bg-surface p-4 text-sm">
+          <summary className="cursor-pointer font-medium">Vendor review · {unmatched.length} vouchers · {money(reviewTotal("pending"))} pending · {money(reviewTotal("rejected"))} rejected</summary>
+          <p className="my-3 text-ink-3">The saved vendor IDs could not be matched. These vouchers are read-only and excluded from balances.</p>
+          <SearchInput value={reviewSearch} onChange={setReviewSearch} placeholder="Search by voucher or vendor ID" className="mb-3 sm:w-80" />
+          <DataTable columns={cols.filter(c => c.key !== "act")} rows={unmatched.filter(p =>
+            normKey([p.invoice_code, p.vendor_id, p.vendor_name].join(" ")).includes(normKey(reviewSearch)))}
+            rowKey={p => p.payment_source + "-" + p.id} />
+        </details>
+      )}
       <DataTable
         columns={cols}
         rows={rows}
-        rowKey={(p) => p.id}
+        rowKey={(p) => p.payment_source + "-" + p.id}
         loading={isLoading}
         toolbar={
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -490,7 +406,7 @@ export function Payments() {
                 : "Create a voucher to record a payout for one of your registered vendors."
             }
             action={
-              can(PERMS.PAYMENTS_RECORD) ? (
+              !isVendor && can(PERMS.PAYMENTS_RECORD) ? (
                 <Button
                   onClick={() => {
                     setPrefill(null);
@@ -617,10 +533,8 @@ function VoucherForm({
             <Input type="number" step="0.01" min="0" value={f.amount} onChange={set("amount")} placeholder="0.00" />
           </Field>
           <Field label="Status">
-            <Select value={f.status} onChange={set("status")}>
+            <Select value={f.status} disabled>
               <option>Pending</option>
-              <option>Paid</option>
-              <option>Rejected</option>
             </Select>
           </Field>
         </div>

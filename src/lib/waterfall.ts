@@ -1,3 +1,4 @@
+import { classifyOutcomes, invalidUid, isCompleteSt, isTestUid } from "./settlement";
 import { marketRef, studyTitle } from "./study";
 import { supabase } from "./supabase";
 import { api } from "./api";
@@ -569,11 +570,11 @@ export async function recordStudyClickAndCheckAutoPause(
 
         const { data: pLeads } = await supabase
           .from("smr_leads")
-          .select("status")
+          .select("id,status,uid,project_id,vendor_code,created_at,reason")
           .eq("project_id", pid);
         const existingClicks = Array.isArray(pLeads) ? pLeads.length : 0;
         const currentCompletes = Array.isArray(pLeads)
-          ? pLeads.filter((l: any) => String(l.status || "").toLowerCase().includes("comp")).length
+          ? classifyOutcomes(pLeads).filter(l => isCompleteSt(l.status)).length
           : 0;
         currentClicks = existingClicks + 1;
 
@@ -650,60 +651,25 @@ export async function recordStudyClickAndCheckAutoPause(
  * Record a successful completion (Status 10) in smr_leads & smr_vendor_allotments (idempotent)
  */
 export async function recordStudyComplete(pid: string, vid: string, uid: string): Promise<void> {
+  if (!pid || invalidUid(uid) || isTestUid(uid)) return;
   markStudyAttempted(uid, pid);
 
   try {
-    const uidLow = String(uid || "").trim().toLowerCase();
-    const isPlaceholder =
-      !uidLow ||
-      ["[identifier]", "[uid]", "[rid]", "[respondent_id]", "resp-online", "unknown"].includes(uidLow);
-    if (isPlaceholder) return;
-
-    // 1. Fetch project name from smr_projects (if manual study)
-    const { data: proj } = await supabase
-      .from("smr_projects")
-      .select("id, project_name")
-      .eq("project_id", pid)
-      .maybeSingle();
-
-    // 2. Check existing lead first so repeated refreshes never double-count completes
-    const { data: existingLead } = await supabase
-      .from("smr_leads")
-      .select("id, status")
-      .eq("uid", uid)
-      .eq("project_id", pid)
-      .order("id", { ascending: false })
-      .limit(1)
-      .maybeSingle();
-
-    const alreadyCompleted =
-      String(existingLead?.status || "").toLowerCase().trim() === "complete";
-
+    // A browser refresh or an untracked callback must not create a paid response.
+    const { data: attempts, error } = await supabase.from("smr_leads")
+      .select("id,status").eq("uid", uid).eq("project_id", pid)
+      .eq("vendor_code", vid || "Direct").order("id", { ascending: false });
+    if (error || !attempts?.length || attempts.some(l => isCompleteSt(l.status))) return;
+    const existingLead = attempts[0];
+    if (!/^pending$/i.test(existingLead.status)) return;
     const now = new Date().toISOString();
-    if (existingLead) {
-      await supabase
-        .from("smr_leads")
-        .update({ status: "Complete", reason: "Client verified complete" })
-        .eq("id", existingLead.id);
-    } else {
-      await supabase.from("smr_leads").insert([
-        {
-          project_id: pid,
-          project_name: proj?.project_name || pid,
-          vendor_code: vid || "Direct",
-          vendor_name: vid || "Direct",
-          uid,
-          status: "Complete",
-          ip_address: "Live Session",
-          country: "—",
-          reason: "Client verified complete",
-          created_at: now,
-        },
-      ]);
-    }
+    const { data: updated } = await supabase.from("smr_leads")
+      .update({ status: "Complete", reason: "Client verified complete" })
+      .eq("id", existingLead.id).eq("status", existingLead.status).select("id").maybeSingle();
+    if (!updated) return;
 
     // 3. Increment complete_count in smr_vendor_allotments idempotently if vid is present
-    if (vid && !alreadyCompleted) {
+    if (vid) {
       const query = supabase.from("smr_vendor_allotments")
         .select("id, complete_count")
         .ilike("vendor_id", vid);
@@ -755,13 +721,15 @@ export async function recordStudyDisqualify(
     const now = new Date().toISOString();
     const { data: existingLead } = await supabase
       .from("smr_leads")
-      .select("id")
+      .select("id,status")
+      .eq("vendor_code", vid || "Direct")
       .eq("uid", uid)
       .eq("project_id", pid)
       .order("id", { ascending: false })
       .limit(1)
       .maybeSingle();
 
+    if (isCompleteSt(existingLead?.status)) return;
     if (existingLead) {
       await supabase
         .from("smr_leads")
@@ -769,7 +737,7 @@ export async function recordStudyDisqualify(
           status: statusName,
           reason: reason || null,
         })
-        .eq("id", existingLead.id);
+        .eq("id", existingLead.id).eq("status", existingLead.status);
     } else {
       await supabase.from("smr_leads").insert([
         {
