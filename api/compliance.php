@@ -27,7 +27,7 @@ function complianceLogin(int $userId, int $secondaryStaffId = 0, array $account 
     if ($_SESSION && $account) {
         $permissions = array_map('intval', (array)($account['menu_permissions'] ?? $account['permissions'] ?? []));
         $admin = !$permissions && in_array((int)($account['role_id'] ?? 0), [1, 4], true);
-        foreach ([7 => 704, 8 => 803] as $module => $action) {
+        foreach ([7 => 704, 8 => 803, 10 => 1003] as $module => $action) {
             $edit = $account['granular_permissions'][$module]['edit'] ?? 1;
             $_SESSION['manage'][$module] = $admin || ($edit && in_array($action, $permissions, true))
                 || ($edit && in_array($module, $permissions, true)

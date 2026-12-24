@@ -443,13 +443,15 @@ function recordLead(array $data): void {
     @file_put_contents($file, json_encode($leads, JSON_PRETTY_PRINT), LOCK_EX);
 }
 
-function updateLeadStatus(string $uid, string $status, int $timeSpent = 0, ?string $reason = null): void {
+function updateLeadStatus(string $uid, string $status, int $timeSpent = 0, ?string $reason = null, string $project = '', string $vendor = ''): void {
     global $DATA_DIR;
     $file = $DATA_DIR . '/leads.json';
     if (!file_exists($file)) return;
     $leads = json_decode((string)file_get_contents($file), true);
     if (!is_array($leads)) return;
     foreach ($leads as &$l) {
+        if ($project && !in_array($project, [$l['project_id'] ?? '', $l['vmh_id'] ?? ''], true)) continue;
+        if ($vendor && ($l['vendor_id'] ?? '') !== $vendor) continue;
         if (($l['lead_id'] ?? '') === $uid) {
             $l['status'] = $status;
             $l['end_time'] = date('Y-m-d H:i:s');
@@ -512,9 +514,47 @@ require_once __DIR__ . '/study-routing.php';
 // -------------------------------------------------------------
 // Supabase Settlement Sync Helpers (Matches exact PostgREST schema)
 // -------------------------------------------------------------
+function vmhTestOutcome(string $uid, array $flags): bool {
+    foreach (['test', 'is_test', 'simulate', 'preview', 'preview_mode'] as $flag) {
+        if (filter_var($flags[$flag] ?? false, FILTER_VALIDATE_BOOLEAN)) return true;
+    }
+    return (bool)preg_match('/^(test|verify|sandbox|(?:demo|qa|simulate|preview)(?:$|[\W_\d]))|[\W_](test|verify|sandbox)(?:$|[\W_\d])/i', trim($uid));
+}
+
+function vmhCompleted($status): bool {
+    return in_array(strtolower(trim((string)$status)), ['complete', 'completed', '10'], true);
+}
+
+// Serialize simultaneous browser and server callbacks on this host, without storing respondent IDs.
+function vmhOutcomeLock(string $uid) {
+    $file = sys_get_temp_dir() . '/vmh-outcome-' . substr(hash('sha256', $uid), 0, 3) . '.lock';
+    $handle = @fopen($file, 'c');
+    if ($handle) flock($handle, LOCK_EX);
+    return $handle;
+}
+
+function vmhOutcomeLead(PDO $db, string $uid, string $pid, string $ref, string $vendor): ?array {
+    $cols = $db->query("DESCRIBE leads")->fetchAll(PDO::FETCH_COLUMN);
+    $ids = array_intersect(['lead_id', 'username', 'uid'], $cols);
+    if (!$ids) return null;
+    $sql = "SELECT * FROM leads WHERE (" . implode(' OR ', array_map(fn($id) => $id . ' = ?', $ids)) . ")";
+    $args = array_fill(0, count($ids), $uid);
+    if ($pid !== '' && $pid !== 'VMH') {
+        $sql .= " AND project_id IN (?, ?)";
+        array_push($args, $pid, $ref ?: $pid);
+    }
+    if ($vendor !== '') {
+        $sql .= " AND vendor_id = ?";
+        $args[] = $vendor;
+    }
+    $stmt = $db->prepare($sql . " ORDER BY id DESC LIMIT 1");
+    $stmt->execute($args);
+    return $stmt->fetch(PDO::FETCH_ASSOC) ?: null;
+}
+
 function vmhIsPlaceholderUid(string $uid): bool {
     $u = strtolower(trim($uid));
-    if ($u === '') return true;
+    if ($u === '' || preg_match('/^(\[.*\]|\{.*\}|%5b.*%5d|%+[^%]+%+)$/i', $u)) return true;
     return in_array($u, [
         '[identifier]', '%5bidentifier%5d',
         '[uid]', '%5buid%5d',
@@ -557,10 +597,11 @@ function vmhSupabaseReq(string $method, string $path, ?array $body = null, array
     return ['ok' => ($code >= 200 && $code < 300), 'code' => $code, 'data' => $data];
 }
 
-function vmhSupabaseFindLead(string $uid, string $projectId = '', string $publicId = ''): ?array {
+function vmhSupabaseFindLead(string $uid, string $projectId = '', string $publicId = '', string $vendor = ''): ?array {
     if (vmhIsPlaceholderUid($uid)) return null;
     $query = 'smr_leads?select=id,project_id,project_name,vendor_code,vendor_name,uid,status,created_at,cpi'
            . '&uid=eq.' . rawurlencode($uid);
+    if ($vendor !== '') $query .= '&vendor_code=eq.' . rawurlencode($vendor);
     $pidCandidates = array_values(array_unique(array_filter([$projectId, $publicId], fn($p) => $p !== '' && $p !== 'VMH')));
     if (count($pidCandidates) === 1) {
         $query .= '&project_id=eq.' . rawurlencode($pidCandidates[0]);
@@ -572,13 +613,6 @@ function vmhSupabaseFindLead(string $uid, string $projectId = '', string $public
     $res = vmhSupabaseReq('GET', $query);
     if ($res['ok'] && is_array($res['data']) && !empty($res['data'][0])) {
         return $res['data'][0];
-    }
-    // Fallback by UID only if project filter missed (e.g. static client redirect without pid)
-    if (!empty($pidCandidates)) {
-        $fallback = vmhSupabaseReq('GET', 'smr_leads?select=id,project_id,project_name,vendor_code,vendor_name,uid,status,created_at,cpi&uid=eq.' . rawurlencode($uid) . '&order=id.desc&limit=1');
-        if ($fallback['ok'] && is_array($fallback['data']) && !empty($fallback['data'][0])) {
-            return $fallback['data'][0];
-        }
     }
     return null;
 }
@@ -594,7 +628,7 @@ function vmhSupabaseLookupVendor(string $vendorId): ?array {
 
 function vmhSupabaseSyncOutcome(array $ctx): array {
     $uid = trim((string)($ctx['uid'] ?? ''));
-    if (vmhIsPlaceholderUid($uid)) return ['synced' => false, 'already_completed' => false];
+    if (vmhIsPlaceholderUid($uid) || vmhTestOutcome($uid, $ctx)) return ['synced' => false, 'already_completed' => false];
 
     $statusParam = (string)($ctx['status_param'] ?? 'complete');
     $supaStatusMap = [
@@ -603,7 +637,8 @@ function vmhSupabaseSyncOutcome(array $ctx): array {
         'overquota' => 'Overquota',
         'security' => 'Security',
     ];
-    $supaStatus = $supaStatusMap[$statusParam] ?? 'Complete';
+    if (!isset($supaStatusMap[$statusParam])) return ['synced' => false, 'already_completed' => false];
+    $supaStatus = $supaStatusMap[$statusParam];
     $surveyId = trim((string)($ctx['survey_id'] ?? ''));
     $publicId = trim((string)($ctx['public_id'] ?? $surveyId));
     $vendorId = trim((string)($ctx['vendor_id'] ?? ''));
@@ -614,9 +649,10 @@ function vmhSupabaseSyncOutcome(array $ctx): array {
     $reason = $ctx['reason'] ?? null;
     $allowAllotmentInc = !empty($ctx['increment_allotment']);
 
-    $existing = $ctx['existing_supa_lead'] ?? vmhSupabaseFindLead($uid, $surveyId, $publicId);
+    $existing = $ctx['existing_supa_lead'] ?? vmhSupabaseFindLead($uid, $surveyId, $publicId, $vendorId);
     $prevStatus = strtolower(trim((string)($existing['status'] ?? '')));
-    $alreadyCompleted = ($prevStatus === 'complete' || str_contains($prevStatus, 'comp'));
+    $alreadyCompleted = vmhCompleted($prevStatus);
+    if ($alreadyCompleted) return ['synced' => true, 'already_completed' => true];
 
     $leadSynced = false;
     if ($existing && isset($existing['id'])) {
@@ -642,7 +678,7 @@ function vmhSupabaseSyncOutcome(array $ctx): array {
     }
 
     // Increment smr_vendor_allotments.complete_count idempotently on first Complete
-    if ($statusParam === 'complete' && $allowAllotmentInc && !$alreadyCompleted && $vendorId !== '') {
+    if ($leadSynced && $statusParam === 'complete' && $allowAllotmentInc && !$alreadyCompleted && $vendorId !== '') {
         $pids = array_values(array_unique(array_filter([$surveyId, $publicId], fn($p) => $p !== '' && $p !== 'VMH')));
         if (!empty($pids)) {
             $orParts = [];
@@ -1132,7 +1168,12 @@ if ($normalizedRoute === 's2s/callback' || $normalizedRoute === 's2s') {
         '30' => 'Quota Full', '3' => 'Quota Full', 'quotafull' => 'Quota Full', 'overquota' => 'Quota Full',
         '40' => 'Security Terminate', '4' => 'Security Terminate', 'quality_terminate' => 'Security Terminate', 'security' => 'Security Terminate'
     ];
-    $dbStatus = $statusMap[$rawSt] ?? 'Complete';
+    if (!isset($statusMap[$rawSt])) {
+        http_response_code(400);
+        echo json_encode(['success' => false, 'message' => 'Unknown outcome status']);
+        exit;
+    }
+    $dbStatus = $statusMap[$rawSt];
 
     $hashResult = ['checked' => false, 'valid' => true];
     if ($clientCode !== '' && !empty($_GET['hash'])) {
@@ -1164,7 +1205,8 @@ if ($normalizedRoute === 's2s/callback' || $normalizedRoute === 's2s') {
         exit;
     }
 
-    if ($uid !== '' && !vmhIsPlaceholderUid($uid)) {
+    if ($uid !== '' && !vmhIsPlaceholderUid($uid) && !vmhTestOutcome($uid, $_GET + ($body ?: []))) {
+        $outcomeLock = vmhOutcomeLock($uid);
         $s2sStatusParam = match($dbStatus) {
             'Complete' => 'complete',
             'Terminates' => 'terminate',
@@ -1186,25 +1228,23 @@ if ($normalizedRoute === 's2s/callback' || $normalizedRoute === 's2s') {
                 }
             }
             if (!empty($s2sSupaLead['vendor_code'])) $s2sVendorId = (string)$s2sSupaLead['vendor_code'];
-            if (strtolower((string)($s2sSupaLead['status'] ?? '')) === 'complete') $s2sAlreadyCompleted = true;
+            if (vmhCompleted($s2sSupaLead['status'] ?? '')) $s2sAlreadyCompleted = true;
         }
-        updateLeadStatus($uid, $dbStatus, 60, $s2sReason);
+        $s2sLead = null;
         $db = getDbConnection();
         if ($db) {
             try {
-                $s2sStmt = $db->prepare("SELECT * FROM leads WHERE lead_id = ? OR username = ? ORDER BY id DESC LIMIT 1");
-                $s2sStmt->execute([$uid, $uid]);
-                $s2sLead = $s2sStmt->fetch(PDO::FETCH_ASSOC);
+                $s2sLead = vmhOutcomeLead($db, $uid, $s2sRawId, $s2sPublicId, $s2sVendorId);
                 if ($s2sLead) {
                     if ($s2sRawId === '' && !empty($s2sLead['project_id'])) {
                         $s2sRawId = (string)$s2sLead['project_id'];
                         $s2sPublicId = vmhPublicStudy($s2sRawId);
                     }
                     if ($s2sVendorId === '' && !empty($s2sLead['vendor_id'])) $s2sVendorId = (string)$s2sLead['vendor_id'];
-                    if (strtolower((string)($s2sLead['status'] ?? '')) === 'complete') $s2sAlreadyCompleted = true;
-                    $db->prepare("UPDATE leads SET status = ?, end_time = NOW(), fraud_reason = ? WHERE id = ?")
+                    if (vmhCompleted($s2sLead['status'] ?? '')) $s2sAlreadyCompleted = true;
+                    else $db->prepare("UPDATE leads SET status = ?, end_time = NOW(), fraud_reason = ? WHERE id = ?")
                        ->execute([$dbStatus, $s2sReason, $s2sLead['id']]);
-                } else {
+                } elseif ($s2sSupaLead || $s2sStatusParam !== 'complete') {
                     $db->prepare("INSERT INTO leads (lead_id, project_id, vendor_id, status, ip_address, country, start_time, end_time, time_spent, fraud_reason) VALUES (?, ?, ?, ?, ?, ?, NOW(), NOW(), 60, ?)")
                        ->execute([$uid, $s2sRawId ?: ($clientCode ?: 'VMH'), $s2sVendorId ?: 'Direct', $dbStatus, $_SERVER['REMOTE_ADDR'] ?? '127.0.0.1', '—', $s2sReason]);
                 }
@@ -1217,6 +1257,12 @@ if ($normalizedRoute === 's2s/callback' || $normalizedRoute === 's2s') {
                 }
             } catch (Throwable $e) {}
         }
+        if ($s2sStatusParam === 'complete' && !$s2sLead && !$s2sSupaLead) {
+            http_response_code(409);
+            echo json_encode(['success' => false, 'message' => 'No matching survey entry. Retry after the entry is recorded.']);
+            exit;
+        }
+        if (!$s2sAlreadyCompleted) updateLeadStatus($uid, $dbStatus, 60, $s2sReason, $s2sRawId, $s2sVendorId);
         vmhSupabaseSyncOutcome([
             'uid' => $uid,
             'status_param' => $s2sStatusParam,
@@ -2478,7 +2524,7 @@ if (
 
     // The provider URL is resolved only at launch, never from a query parameter.
     $isExplicitBridge = !empty($_GET['bridge']);
-    $isTestSession = !empty($_GET['test']) || str_starts_with(strtoupper((string)$uid), 'TEST');
+    $isTestSession = vmhTestOutcome((string)$uid, $_GET);
 
     // 4. Pre-Screener Gate Check: Pre-qualify respondent before survey starts
     // The test bridge only simulates outcomes. A URL flag cannot accept the survey terms.
@@ -2557,7 +2603,7 @@ if (
     $normalizedRoute === 'survey/security'
 ) {
     // Extract status from route or query (supports both numeric 10/20/30/40 and string labels)
-    $statusParam = 'complete';
+    $statusParam = 'security';
     $rawStatus = strtolower((string)($_GET['status'] ?? ''));
     if ($rawStatus === '10' || $rawStatus === '1' || $rawStatus === 'complete') {
         $statusParam = 'complete';
@@ -2578,6 +2624,10 @@ if (
     $vendorId = trim((string)($_GET['vid'] ?? $_GET['vendor'] ?? $_GET['vendor_id'] ?? ''));
     $surveyId = trim((string)($_GET['pid'] ?? $_GET['project'] ?? $_GET['project_id'] ?? ''));
     $isPlaceholderUid = vmhIsPlaceholderUid($uid);
+    $skipOutcome = $isPlaceholderUid || vmhTestOutcome($uid, $_GET);
+    if (!$skipOutcome) $outcomeLock = vmhOutcomeLock($uid);
+    $inputRef = vmhPublicStudy($surveyId);
+    $inputId = vmhRoute($surveyId)['id'] ?? $surveyId;
     $hasExplicitVendor = ($vendorId !== '');
     $hasExplicitProject = ($surveyId !== '' && $surveyId !== 'VMH');
 
@@ -2595,9 +2645,7 @@ if (
     if (!$isPlaceholderUid) {
         if ($db) {
             try {
-                $stmt = $db->prepare("SELECT * FROM leads WHERE lead_id = ? OR username = ? ORDER BY id DESC LIMIT 1");
-                $stmt->execute([$uid, $uid]);
-                $leadRecord = $stmt->fetch(PDO::FETCH_ASSOC) ?: null;
+                $leadRecord = vmhOutcomeLead($db, $uid, $inputId, $inputRef, $vendorId);
                 if ($leadRecord) {
                     if (empty($surveyId) && !empty($leadRecord['project_id'])) {
                         $surveyId = (string)$leadRecord['project_id'];
@@ -2611,7 +2659,7 @@ if (
                 }
             } catch (Throwable $e) {}
         }
-        $supaLeadRecord = vmhSupabaseFindLead($uid, $surveyId, vmhPublicStudy((string)$surveyId));
+        $supaLeadRecord = vmhSupabaseFindLead($uid, $inputId ?: $surveyId, $inputRef ?: vmhPublicStudy($surveyId), $vendorId);
         if ($supaLeadRecord) {
             if (empty($surveyId) && !empty($supaLeadRecord['project_id'])) {
                 $surveyId = (string)$supaLeadRecord['project_id'];
@@ -2633,10 +2681,7 @@ if (
 
     $hasResolvedVendor = ($vendorId !== '');
     $hasResolvedProject = ($surveyId !== '' && $surveyId !== 'VMH');
-    $alreadyCompleted = (
-        strtolower(trim((string)($leadRecord['status'] ?? ''))) === 'complete' ||
-        strtolower(trim((string)($supaLeadRecord['status'] ?? ''))) === 'complete'
-    );
+    $alreadyCompleted = vmhCompleted($leadRecord['status'] ?? '') || vmhCompleted($supaLeadRecord['status'] ?? '');
 
     if (empty($surveyId)) $surveyId = 'VMH';
     $callbackRef = vmhPublicStudy((string)$surveyId);
@@ -2645,7 +2690,7 @@ if (
     }
 
     $timeSpent = max(1, time() - $startTime);
-    $isTest = !empty($_GET['test']) || str_starts_with(strtoupper($uid), 'TEST_') || !empty($_GET['simulate']);
+    $isTest = vmhTestOutcome($uid, $_GET);
 
     // Client Redirect HMAC Hash Verification (e.g. Jasper Colin / SurveySherpa / MarketXcel)
     $isHashMismatch = false;
@@ -2718,12 +2763,13 @@ if (
 
     // Update Lead Record in Native JSON Store, MySQL & Supabase (idempotent, never corrupt on placeholder UID)
     $fraudReason = $isHashMismatch ? $hashMismatchReason : ($isSpeeder ? "Speeder Violation ({$timeSpent}s)" : null);
-    if (!$isPlaceholderUid) {
-        updateLeadStatus($uid, $dbStatus, $timeSpent, $fraudReason);
+    if ($statusParam === 'complete' && !$leadRecord && !$supaLeadRecord) $skipOutcome = true;
+    if (!$skipOutcome && !$alreadyCompleted) {
+        updateLeadStatus($uid, $dbStatus, $timeSpent, $fraudReason, $surveyId, $vendorId);
     }
 
-    $shouldCountOutcome = (!$isPlaceholderUid && !$alreadyCompleted);
-    if ($db && !$isPlaceholderUid) {
+    $shouldCountOutcome = (!$skipOutcome && !$alreadyCompleted);
+    if ($db && $shouldCountOutcome) {
         try {
             if ($leadRecord && !empty($leadRecord['id'])) {
                 $db->prepare("
@@ -2779,7 +2825,7 @@ if (
     }
 
     // Mirror outcome to Supabase (smr_leads + idempotent smr_vendor_allotments.complete_count)
-    if (!$isPlaceholderUid) {
+    if (!$skipOutcome) {
         vmhSupabaseSyncOutcome([
             'uid' => $uid,
             'status_param' => $statusParam,
@@ -2882,7 +2928,7 @@ if (
     }
 
     $isPreviewMode = !empty($_GET['preview']) || !empty($_GET['preview_mode']);
-    $isTest = !empty($_GET['test']) || str_starts_with(strtoupper($uid), 'TEST_') || !empty($_GET['simulate']);
+    $isTest = vmhTestOutcome($uid, $_GET);
 
     // Direct study callbacks always return to the assigned vendor.
 
@@ -6715,14 +6761,33 @@ if ($normalizedRoute === 'payments' || str_starts_with($normalizedRoute, 'paymen
             exit;
         }
 
+        if (!vmhStaffInventory(10)) {
+            http_response_code(403);
+            echo json_encode(['success' => false, 'message' => 'Payment approval permission required.']);
+            exit;
+        }
         if ($db) {
             try {
-                if ($amount !== null) {
-                    $stmt = $db->prepare("UPDATE payments SET status = ?, remarks = COALESCE(?, remarks), amount = ?, date = NOW() WHERE id = ? OR payment_id = ?");
-                    $stmt->execute([$newStatus, $remarks, $amount, $payId, $payId]);
+                if ($newStatus === 'Paid') {
+                    $column = isset($body['id']) && ctype_digit((string)$payId) ? 'id' : 'payment_id';
+                    $stmt = $db->prepare("UPDATE payments SET status = 'Paid', remarks = COALESCE(?, remarks), date = NOW()
+                        WHERE {$column} = ? AND status = 'Pending' AND amount > 0 AND (? IS NULL OR amount = ?)");
+                    $stmt->execute([$remarks, $payId, $amount, $amount]);
+                    if ($stmt->rowCount() !== 1) {
+                        http_response_code(409);
+                        echo json_encode(['success' => false, 'message' => 'Only an unchanged positive pending voucher can be settled.']);
+                        exit;
+                    }
                 } else {
-                    $stmt = $db->prepare("UPDATE payments SET status = ?, remarks = COALESCE(?, remarks), date = NOW() WHERE id = ? OR payment_id = ?");
-                    $stmt->execute([$newStatus, $remarks, $payId, $payId]);
+                    $column = isset($body['id']) && ctype_digit((string)$payId) ? 'id' : 'payment_id';
+                    $stmt = $db->prepare("UPDATE payments SET status = ?, remarks = COALESCE(?, remarks), date = NOW()
+                        WHERE {$column} = ? AND status = 'Pending' AND ? = 'Rejected'");
+                    $stmt->execute([$newStatus, $remarks, $payId, $newStatus]);
+                    if ($stmt->rowCount() !== 1) {
+                        http_response_code(409);
+                        echo json_encode(['success' => false, 'message' => 'Only pending vouchers can be rejected.']);
+                        exit;
+                    }
                 }
 
                 logActivity($db, 'payments', $payId, 'Update', [
@@ -6756,6 +6821,11 @@ if ($normalizedRoute === 'payments' || str_starts_with($normalizedRoute, 'paymen
                 if (!$pName) $pName = "Market Research Study #{$pId}";
                 $vId = (int)($body['vendor_id'] ?? 0);
                 $amt = (float)($body['amount'] ?? 0.00);
+                if (!is_finite($amt) || round($amt, 2) <= 0 || ($body['status'] ?? 'Pending') !== 'Pending') {
+                    http_response_code(400);
+                    echo json_encode(['success' => false, 'message' => 'Create a positive pending voucher first.']);
+                    exit;
+                }
                 $status = in_array($body['status'] ?? '', ['Pending', 'Paid', 'Rejected'], true) ? $body['status'] : 'Pending';
                 $remarks = $body['remarks'] ?? 'Generated from SMR reconciliation';
 
