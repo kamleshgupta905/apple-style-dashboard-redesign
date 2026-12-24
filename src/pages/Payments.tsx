@@ -164,6 +164,8 @@ export function Payments() {
   if (!q.data || !vendorsQuery.data || !unifiedVendorsQuery.data) return <p role="status">Checking vouchers and completed studies…</p>;
   if (isVendor && !selectedCode) return <p role="status">We could not match your vendor account. Please contact VMH GROUP.</p>;
 
+  const unsettled = (unifiedVendorsQuery.data || []).filter(v => selectedCode === null || normKey(v.vendor_code) === selectedCode)
+    .reduce((n, v) => n + num(v.missing_vendor_rate), 0);
   const setStatus = async (p: Payment, status: string) => {
     try {
       if (isVendor || !owner(p) || (status === "Paid" && !canSettle(p))) return;
@@ -259,6 +261,7 @@ export function Payments() {
         }
       />
 
+      {unsettled > 0 && <p role="status" className="mb-3 text-sm text-orange">{unsettled} completed responses need an assigned vendor rate before they can be included in earnings.</p>}
       <div className="mb-5 grid gap-4 lg:grid-cols-3">
         <div className="stagger grid grid-cols-2 gap-3 lg:col-span-2 lg:gap-4">
           {[

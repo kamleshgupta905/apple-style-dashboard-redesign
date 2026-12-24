@@ -451,7 +451,11 @@ async function fetchMergedLeads(limit = Infinity): Promise<{ rows: any[]; supaOk
     mirrors.get(key)!.push(i);
   });
   for (const lead of visible.slice(gwRows.length)) {
-    const i = mirrors.get(identity(lead))?.shift();
+    // A later pending retry must not consume the mirror of a completed attempt.
+    const candidates = mirrors.get(identity(lead));
+    const same = candidates?.findIndex(index => isCompleteSt(lead.status)
+      ? isCompleteSt(rows[index].status) : rows[index].status === lead.status) ?? -1;
+    const i = candidates?.splice(Math.max(0, same), 1)[0];
     if (i == null) rows.push(lead);
     else if (isPendingSt(rows[i].status) || isCompleteSt(lead.status)) {
       const original = rows[i];
@@ -1128,6 +1132,7 @@ export const api = {
             total_terminates: cProjects.reduce((s: number, p: any) => s + (Number(p.total_terminates) || 0), 0),
             total_overquota: cProjects.reduce((s: number, p: any) => s + (Number(p.total_overquota) || 0), 0),
             total_security: cProjects.reduce((s: number, p: any) => s + (Number(p.total_security) || 0), 0),
+            unpriced_completes: cProjects.reduce((n, p) => n + p.unpriced_completes, 0),
             total_revenue: Number(cProjects.reduce((s: number, p: any) => s + (Number(p.total_revenue) || 0), 0).toFixed(2)),
             last_activity: lastActivity,
             studies: cProjects,

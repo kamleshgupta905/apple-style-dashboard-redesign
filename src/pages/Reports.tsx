@@ -353,7 +353,7 @@ export function Reports() {
         </div>
       ),
     },
-    { key: "cpi", header: isVendor ? "Your CPI" : "CPI", align: "right", render: (p) => money(p.cpi) },
+    { key: "cpi", header: isVendor ? "Your CPI" : "CPI", align: "right", render: (p) => num(p.cpi) > 0 ? money(p.cpi) : "—" },
     {
       key: "clicks",
       header: "Clicks",
@@ -394,7 +394,7 @@ export function Reports() {
       header: isVendor ? "Payout" : "Revenue",
       align: "right",
       sortValue: (p) => num(p.total_revenue),
-      render: (p) => <span className="font-semibold tabular-nums">{money(p.total_revenue)}</span>,
+      render: (p) => <span className="font-semibold tabular-nums">{reportedRevenue(p)}</span>,
     },
     { key: "status", header: "Status", render: (p) => <StatusBadge status={p.status} /> },
     {
@@ -476,7 +476,7 @@ export function Reports() {
       header: "Revenue",
       align: "right",
       sortValue: (c) => num(c.total_revenue),
-      render: (c) => <span className="font-semibold tabular-nums">{money(c.total_revenue)}</span>,
+      render: (c) => <span className="font-semibold tabular-nums">{reportedRevenue(c)}</span>,
     },
     {
       key: "upd",
@@ -671,18 +671,19 @@ export function Reports() {
     return scopedLeads.filter((l) => String(l.project_id || "").toLowerCase() === pidLow);
   }, [detailStudy, scopedLeads]);
 
+  function reportedRevenue(row: any) { return row.unpriced_completes && !num(row.total_revenue) ? "—" : money(row.total_revenue); }
   const exportCurrent = () => {
     if (tab === "projects")
       exportCSV(
         "report-projects",
         ["Study ID", "Study", ...(isVendor ? [] : ["Client"]), isVendor ? "Your CPI" : "CPI", "Clicks", "Completes", "Terminates", "Overquota", "Conv %", isVendor ? "Payout" : "Revenue", "Status"],
-        projects.map((p) => [p.project_id, p.project_name, ...(isVendor ? [] : [p.client_name]), p.cpi, p.total_clicks, p.total_completes, p.total_terminates, p.total_overquota, p.conversion_rate, p.total_revenue, p.status]),
+        projects.map((p) => [p.project_id, p.project_name, ...(isVendor ? [] : [p.client_name]), num(p.cpi) || "", p.total_clicks, p.total_completes, p.total_terminates, p.total_overquota, p.conversion_rate, p.unpriced_completes && !p.total_revenue ? "" : p.total_revenue, p.status]),
       );
     else if (tab === "clients")
       exportCSV(
         "report-clients",
         ["Client", "Code", "Studies", "Clicks", "Completes", "Terminates", "Overquota", "Revenue"],
-        clients.map((c) => [c.client_name, c.client_code, c.total_projects, c.total_clicks, c.total_completes, c.total_terminates, c.total_overquota, c.total_revenue]),
+        clients.map((c) => [c.client_name, c.client_code, c.total_projects, c.total_clicks, c.total_completes, c.total_terminates, c.total_overquota, c.unpriced_completes && !c.total_revenue ? "" : c.total_revenue]),
       );
     else
       exportCSV(
@@ -757,7 +758,7 @@ export function Reports() {
             {scopedProjects.filter(p => p.total_completes).map(p => (
               <p key={p.project_id} className="py-1 tabular-nums">
                 #{p.project_id} · {p.total_completes} complete{p.total_completes === 1 ? "" : "s"} · {p.unpriced_completes} missing client CPI · {p.missing_vendor_rate} missing vendor or rate
-                {p.matched_completes > 0 && " · Margin " + money(p.matched_margin)}
+                {p.matched_completes > 0 && " · Revenue " + money(p.matched_revenue) + " − payout " + money(p.matched_revenue - p.matched_margin) + " = margin " + money(p.matched_margin)}
               </p>
             ))}
           </div>
@@ -800,7 +801,7 @@ export function Reports() {
                   items={topClients.map((c) => ({
                     label: c.client_name,
                     value: num(c.total_clicks),
-                    sub: `${num(c.total_completes)} completes · ${money(c.total_revenue)}`,
+                    sub: `${num(c.total_completes)} completes · ${reportedRevenue(c)}`,
                   }))}
                 />
               ) : (
@@ -928,7 +929,7 @@ export function Reports() {
               </div>
               <div className="rounded-xl border border-line bg-fill/40 px-3 py-2.5">
                 <p className="text-[11px] font-medium text-ink-3">Revenue</p>
-                <p className="mt-0.5 text-[18px] font-bold tabular-nums text-ink">{money(detailClient.total_revenue)}</p>
+                <p className="mt-0.5 text-[18px] font-bold tabular-nums text-ink">{reportedRevenue(detailClient)}</p>
               </div>
             </div>
 
@@ -1182,7 +1183,7 @@ export function Reports() {
               </div>
               <div className="rounded-xl border border-line bg-fill/40 px-3 py-2.5">
                 <p className="text-[11px] font-medium text-ink-3">Revenue</p>
-                <p className="mt-0.5 text-[18px] font-bold tabular-nums">{money(detailStudy.total_revenue)}</p>
+                <p className="mt-0.5 text-[18px] font-bold tabular-nums">{reportedRevenue(detailStudy)}</p>
               </div>
             </div>
 
