@@ -504,6 +504,8 @@ if (str_contains($normalizedRoute, 'vendor/auth')) {
 const VMH_DATA_API = 'https://ggpuufujpameiielimpw.supabase.co/rest/v1/';
 const VMH_DATA_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImdncHV1ZnVqcGFtZWlpZWxpbXB3Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTk2MDUwODcsImV4cCI6MjA3NTE4MTA4N30.qE34BAEDls62iYqQTWzegL7dVsOkoBdzZ94HhQHd1TM';
 require_once __DIR__ . '/tnb.php';
+// CLI workers use the same client directory, credentials, cache and history writer.
+if (PHP_SAPI === 'cli' && defined('SMR_TNB_WORKER')) return;
 require_once __DIR__ . '/zamplia-inventory.php';
 require_once __DIR__ . '/study-routing.php';
 
@@ -3547,6 +3549,7 @@ if (in_array($normalizedRoute, ['zamplia/tnb-status', 'zamplia/tnb-history'], tr
                 'id' => $r['survey_id'], 'name' => $r['survey_name'],
             ], $rows) : [],
             'history' => tnbHistory(max(0, (int)($_GET['before'] ?? 0))),
+            'monitor' => tnbMonitorStatus(),
         ];
     }
     echo json_encode(['success' => true, 'data' => $status]);

@@ -9,6 +9,7 @@ type Change = {
 };
 type Inventory = {
   status: { ok: boolean; checked: number; recorded: boolean; count: number; lastSuccess?: number } | null;
+  monitor?: { checked: number; checks: number; delayed: boolean; gapStart: number; gapEnd: number } | null;
   current: { id: string; name: string }[];
   history: { events: Change[]; more: boolean } | null;
 };
@@ -35,7 +36,7 @@ export function TnbInventory() {
     };
   }, [q.reload]);
 
-  const { status, history, current } = q.data ?? {};
+  const { status, history, current, monitor } = q.data ?? {};
   const events = history?.events ?? [];
   const latest = events[0];
   const verified = !!status?.ok && !q.error;
@@ -52,6 +53,12 @@ export function TnbInventory() {
               : !status.ok ? "Couldn’t verify the latest inventory. Retrying automatically."
               : "Checked " + stamp(status.checked)}
           </p>
+          {q.data && !q.error && status && (
+            <p role="status" className={monitor && !monitor.delayed ? "mt-1 text-xs text-ink-2" : "mt-1 text-xs text-orange"}>
+              {monitor ? (monitor.delayed ? "Background checks delayed. Last success " : "Last background check ") + stamp(monitor.checked)
+                : "Waiting for the first background check."}
+            </p>
+          )}
         </div>
         <a className="inline-flex items-center gap-1 text-sm font-semibold text-accent hover:underline" href="#/surveys?client=TNB_GLOBAL">
           View surveys <ArrowUpRight size={15} />
@@ -77,6 +84,10 @@ export function TnbInventory() {
           <ChevronDown size={16} className="ml-auto group-open:rotate-180" />
         </summary>
         <p className="mt-2 text-xs text-ink-2">Times show when we first saw each change in TNB’s feed. Local pauses don’t change these counts.</p>
+        {monitor && <p className="mt-2 text-xs text-ink-2">{monitor.checks.toLocaleString()} successful background checks</p>}
+        {!!monitor?.gapEnd && <p className="mt-2 text-xs text-orange">
+          Last gap in background checks · {stamp(monitor.gapStart)} to {stamp(monitor.gapEnd)}. Brief changes may have been missed.
+        </p>}
         <div className="mt-2 max-h-80 divide-y divide-line overflow-y-auto" key={before ?? 0}>
           {q.loading ? <p className="py-3">Loading history…</p> : events.map(e => (
             <div key={e.id} className="py-3">

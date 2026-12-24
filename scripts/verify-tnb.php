@@ -38,3 +38,15 @@ checkTnb($page['more'] && count($page['events']) === 20);
 $older = tnbHistory($page['events'][19]['id']);
 checkTnb(!$older['more'] && count($older['events']) === 1 && $older['events'][0]['initial']);
 echo "PASS history persistence, no duplicate events and cursor navigation\n";
+
+getDbConnection()->exec('CREATE TABLE smr_tnb_monitor (
+    id INTEGER PRIMARY KEY, checked INTEGER, checks INTEGER, gap_start INTEGER, gap_end INTEGER)');
+$now = time();
+checkTnb(tnbHeartbeat($now - 120) && tnbMonitorStatus()['delayed']);
+checkTnb(tnbHeartbeat($now - 105) && tnbHeartbeat($now - 105));
+checkTnb(tnbMonitorStatus()['checks'] === 2 && !tnbMonitorStatus()['gapEnd']);
+checkTnb(tnbHeartbeat($now) && tnbHeartbeat($now - 10));
+$monitor = tnbMonitorStatus();
+checkTnb(!$monitor['delayed'] && $monitor['checks'] === 3 && $monitor['checked'] === $now);
+checkTnb($monitor['gapStart'] === $now - 105 && $monitor['gapEnd'] === $now);
+echo "PASS background checks, delayed checks and gap reporting\n";

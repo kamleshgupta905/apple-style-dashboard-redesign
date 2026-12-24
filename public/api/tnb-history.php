@@ -46,6 +46,48 @@ function tnbRecord(array $ids, int $checked): bool {
     }
 }
 
+// Only the CLI worker writes this row. An open dashboard must not hide a stopped cron job.
+function tnbHeartbeat(int $checked): bool {
+    try {
+        $db = getDbConnection();
+        if (!$db) return false;
+        $select = 'SELECT checked FROM smr_tnb_monitor WHERE id = 1';
+        try {
+            $prior = $db->query($select)->fetchColumn();
+        } catch (PDOException $e) {
+            if ($e->getCode() !== '42S02') throw $e;
+            $db->exec('CREATE TABLE IF NOT EXISTS smr_tnb_monitor (
+                id TINYINT PRIMARY KEY, checked BIGINT NOT NULL, checks BIGINT NOT NULL,
+                gap_start BIGINT NULL, gap_end BIGINT NULL
+            ) ENGINE=InnoDB');
+            $prior = $db->query($select)->fetchColumn();
+        }
+        if ($prior === false) {
+            return $db->prepare('INSERT INTO smr_tnb_monitor (id, checked, checks) VALUES (1, ?, 1)')->execute([$checked]);
+        }
+        if ($checked <= (int)$prior) return true;
+        $gap = $checked - (int)$prior > 45;
+        $stmt = $db->prepare('UPDATE smr_tnb_monitor SET checked = ?, checks = checks + 1'
+            . ($gap ? ', gap_start = ?, gap_end = ?' : '') . ' WHERE id = 1');
+        return $stmt->execute($gap ? [$checked, $prior, $checked] : [$checked]);
+    } catch (Throwable $e) {
+        error_log('TNB monitor write failed, code ' . $e->getCode());
+        return false;
+    }
+}
+
+function tnbMonitorStatus(): ?array {
+    try {
+        $row = getDbConnection()->query('SELECT checked, checks, gap_start, gap_end FROM smr_tnb_monitor WHERE id = 1')->fetch(PDO::FETCH_ASSOC);
+        if (!$row) return null;
+        return ['checked' => (int)$row['checked'], 'checks' => (int)$row['checks'],
+            'delayed' => time() - (int)$row['checked'] > 45,
+            'gapStart' => (int)$row['gap_start'], 'gapEnd' => (int)$row['gap_end']];
+    } catch (Throwable $e) {
+        return null;
+    }
+}
+
 function tnbHistory(int $before): ?array {
     try {
         $db = getDbConnection();
