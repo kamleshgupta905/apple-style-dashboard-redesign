@@ -149,6 +149,7 @@ async function request<T = any>(method: string, path: string, opts: { params?: P
     }
 
     if (!res.ok || json?.success === false) {
+      if (res.status === 409 && path === "/vendor/allot") throw new ApiError("Already Assigned", 409);
       lastError = new ApiError(json?.message || json?.error || `Request failed (HTTP ${res.status})`, res.status);
       continue;
     }
@@ -1439,6 +1440,13 @@ export const api = {
           status: a.status || "Active",
           updated_at: new Date().toISOString(),
         };
+
+        // Serialize creation on the gateway before either store is written.
+        if (a.editing !== true) {
+          const saved = await request<T>("POST", "/vendor/allot", { body: { ...payload, vmh_id: ref } });
+          emitRealtimeEvent("smr_vendor_allotments", { eventType: "INSERT" });
+          return saved;
+        }
 
         // Preserve the panel-specific status independently of the study hold.
         if (a.editing && !/^(active|live)$/i.test(payload.status)) await setStudyStatus(ref, payload.status, vId);

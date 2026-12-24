@@ -35,6 +35,7 @@ jobs:
           npm run lint
           node scripts/verify-hooks.mjs
           php -l public/index.php
+          php scripts/verify-assignments.php
           php scripts/verify-tnb.php
           php scripts/verify-zamplia.php
           for file in public/api/*.php; do php -l "$file"; done

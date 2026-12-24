@@ -1,7 +1,7 @@
 import { publicStudyId, studyTitle } from "../lib/study";
 import { useEffect, useMemo, useState } from "react";
 import { Check, CheckCircle2, Copy, Link2, Plus, Search, Trash2, X } from "lucide-react";
-import { api } from "../lib/api";
+import { useAssignmentGuard } from "../lib/useAssignmentGuard";
 import { entryLink, fetchVendorOptions, type NSurvey, type VendorOption } from "../lib/data";
 import { exportCSV, money, num } from "../lib/utils";
 import { Badge, Button, CopyButton, Field, Input, Modal, Skeleton } from "./ui";
@@ -34,6 +34,7 @@ export function AssignModal({
 }) {
   const { toast } = useFeedback();
   const open = surveys.length > 0;
+  const guard = useAssignmentGuard(open);
   const [vendors, setVendors] = useState<VendorOption[] | null>(null);
   const [selectedVendors, setSelectedVendors] = useState<string[]>([]);
   const [search, setSearch] = useState("");
@@ -81,6 +82,10 @@ export function AssignModal({
     );
   }, [vendors, search]);
 
+  const duplicatesFor = (code: string) => surveys.filter(s => guard.assigned(code, s.id, s.publicId)).length;
+  const skipped = selectedVendors.reduce((count, code) => count + duplicatesFor(code), 0);
+  const newCount = guard.ready ? selectedVendors.length * surveys.length - skipped : 0;
+
   const toggleVendor = (code: string) => {
     setSelectedVendors((prev) =>
       prev.includes(code) ? prev.filter((c) => c !== code) : [...prev, code],
@@ -99,7 +104,7 @@ export function AssignModal({
   const addCustomVendor = () => {
     const trimmed = custom.trim().toUpperCase();
     if (!trimmed) return;
-    if (!selectedVendors.includes(trimmed)) {
+    if (!selectedVendors.some(code => code.trim().toUpperCase() === trimmed)) {
       setSelectedVendors((prev) => [...prev, trimmed]);
     }
     setCustom("");
@@ -118,6 +123,7 @@ export function AssignModal({
   };
 
   const submit = async () => {
+    if (busy || !guard.ready || !newCount) return;
     const finalVendors = Array.from(new Set(selectedVendors));
     if (finalVendors.length === 0) {
       return toast("Please select at least one supply partner.", "error");
@@ -128,9 +134,10 @@ export function AssignModal({
 
     setBusy(true);
     try {
-      const tasks: Array<() => Promise<GeneratedLink>> = [];
+      const tasks: Array<() => Promise<GeneratedLink | null>> = [];
       for (const s of surveys) {
         for (const vCode of finalVendors) {
+          if (guard.assigned(vCode, s.id, s.publicId)) continue;
           const vObj = vendors?.find((x) => x.code === vCode);
           const vName = vObj?.name || vCode;
           const share = vObj?.sharePct || numPct;
@@ -138,7 +145,7 @@ export function AssignModal({
 
           tasks.push(async () => {
             const ref = s.publicId || await publicStudyId(s.id);
-            const res = await api.post<any>("/vendor/allot", {
+            const res = await guard.create({
               vmh_id: ref,
               project_id: s.id,
               vendor_id: vCode,
@@ -147,7 +154,8 @@ export function AssignModal({
               quota_limit: numQuota,
               status: "Active",
             });
-            const link = res?.entry_link || res?.data?.entry_link || entryLink(vCode, ref);
+            if (!res) return null;
+            const link = res.entry_link || entryLink(vCode, ref);
             return {
               surveyId: ref,
               surveyName: studyTitle,
@@ -165,14 +173,14 @@ export function AssignModal({
       for (let i = 0; i < tasks.length; i += CHUNK_SIZE) {
         const chunk = tasks.slice(i, i + CHUNK_SIZE);
         const results = await Promise.all(chunk.map((fn) => fn()));
-        out.push(...results);
+        out.push(...results.filter((r): r is GeneratedLink => r !== null));
       }
 
+      if (!out.length) return toast("Already Assigned. Existing assignments are unchanged.", "error");
       setLinks(out);
-      toast(
-        `Successfully allotted ${surveys.length} survey(s) across ${finalVendors.length} supply partner(s)!`,
-        "success",
-      );
+      const unchanged = surveys.length * finalVendors.length - out.length;
+      toast(`Created ${out.length} new assignment${out.length === 1 ? "" : "s"}.` +
+        (unchanged ? ` Already Assigned · ${unchanged} skipped.` : ""), "success");
       onDone?.();
     } catch (e: any) {
       toast(e.message || "Allocation failed", "error");
@@ -229,9 +237,9 @@ export function AssignModal({
               loading={busy}
               onClick={submit}
               icon={<Link2 size={16} />}
-              disabled={selectedVendors.length === 0}
+              disabled={newCount === 0}
             >
-              Generate entry links ({selectedVendors.length * surveys.length})
+              Generate entry links ({newCount})
             </Button>
           </>
         )
@@ -246,7 +254,7 @@ export function AssignModal({
                 {links.length} entry links generated & registered to the gateway in real-time
               </span>
             </span>
-            <Badge tone="green">{selectedVendors.length} partners</Badge>
+            <Badge tone="green">{new Set(links.map(l => l.vendorCode)).size} partners</Badge>
           </div>
 
           <div className="max-h-[380px] overflow-y-auto space-y-2.5 pr-1">
@@ -280,6 +288,14 @@ export function AssignModal({
         </div>
       ) : (
         <div className="space-y-4">
+          {guard.error ? <p role="alert" className="text-sm text-red">Couldn’t verify assignments. Reopen this window to retry.</p>
+            : !guard.ready ? <p role="status" className="text-sm text-ink-2">Checking assignments…</p>
+            : skipped > 0 && (
+              <p role="alert" className="rounded-xl bg-fill px-3 py-2 text-sm text-orange">
+                <strong>Already Assigned</strong> · {skipped} {skipped === 1 ? "assignment" : "assignments"} will stay unchanged.
+                {newCount ? " Only new links will be generated." : " Select another partner or use Edit allotment."}
+              </p>
+            )}
           {/* Supply Partner Multi-Select Picker */}
           <div>
             <div className="mb-2 flex items-center justify-between">
@@ -334,6 +350,7 @@ export function AssignModal({
                 </div>
               ) : (
                 filteredVendors.map((v) => {
+                  const existing = duplicatesFor(v.code);
                   const isChecked = selectedVendors.includes(v.code);
                   return (
                     <div
@@ -364,6 +381,7 @@ export function AssignModal({
                         <p className="truncate text-[13px]">{v.name}</p>
                         <p className="font-mono text-[11px] text-ink-3">{v.code}</p>
                       </div>
+                      {existing > 0 && <Badge tone="orange">Already Assigned{single ? "" : ` (${existing})`}</Badge>}
                       <Badge tone="gray">{v.sharePct}% share</Badge>
                     </div>
                   );
@@ -483,11 +501,7 @@ export function AssignModal({
 
           <div className="rounded-2xl bg-fill px-4 py-3 text-[13px] text-ink-2 flex items-center justify-between">
             <span>
-              Total links to generate:{" "}
-              <strong className="text-ink">
-                {surveys.length} survey(s) × {selectedVendors.length} partner(s) ={" "}
-                {surveys.length * selectedVendors.length} links
-              </strong>
+              New links to generate <strong className="text-ink">{newCount}</strong>
             </span>
           </div>
         </div>

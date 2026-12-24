@@ -1571,6 +1571,7 @@ if ($normalizedRoute === 'vendor/spec') {
 // -------------------------------------------------------------
 // 1c. Vendor Allotments API (Custom CPI & Quota Limit Management)
 // -------------------------------------------------------------
+require_once __DIR__ . '/assignments.php';
 if ($normalizedRoute === 'vendor/allotments' || $normalizedRoute === 'vendor/allot') {
     global $DATA_DIR;
     $db = getDbConnection();
@@ -1594,12 +1595,15 @@ if ($normalizedRoute === 'vendor/allotments' || $normalizedRoute === 'vendor/all
         exit;
     }
 
-    // POST / Save Allotment (Supports Single and Batch Multi-Vendor Allotment)
+    // Only the explicit edit action may replace an assignment's terms.
     if ($method === 'POST') {
-        $pId = (string)($body['project_id'] ?? '');
+        if (!vmhStaffInventory(7)) vmhAssignmentError(403);
+        $editing = ($body['editing'] ?? false) === true;
+        $pId = trim((string)($body['project_id'] ?? ''));
         $vIds = !empty($body['vendor_ids']) && is_array($body['vendor_ids']) 
             ? array_map('strval', $body['vendor_ids']) 
             : (!empty($body['vendor_id']) ? [(string)$body['vendor_id']] : []);
+        $vIds = array_values(array_filter(array_map('trim', $vIds), 'strlen'));
         $vName = (string)($body['vendor_name'] ?? '');
         $vCpi = (float)($body['vendor_cpi'] ?? 1.50);
         $vLimit = (int)($body['quota_limit'] ?? 100);
@@ -1616,8 +1620,9 @@ if ($normalizedRoute === 'vendor/allotments' || $normalizedRoute === 'vendor/all
             exit;
         }
 
-        if ($db) {
-            try {
+        if (!$db) vmhAssignmentError(503);
+        $created = $skipped = [];
+        try {
                 $db->exec("
                     CREATE TABLE IF NOT EXISTS vendor_allotments (
                         id INT AUTO_INCREMENT PRIMARY KEY,
@@ -1634,6 +1639,7 @@ if ($normalizedRoute === 'vendor/allotments' || $normalizedRoute === 'vendor/all
                         UNIQUE KEY uniq_proj_vnd (project_id, vendor_id)
                     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
                 ");
+            if ($editing) {
                 $stmt = $db->prepare("
                     INSERT INTO vendor_allotments (project_id, vendor_id, vendor_name, vendor_cpi, quota_limit, entry_link, status)
                     VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -1644,56 +1650,34 @@ if ($normalizedRoute === 'vendor/allotments' || $normalizedRoute === 'vendor/all
                         entry_link = VALUES(entry_link),
                         status = VALUES(status)
                 ");
-                foreach ($vIds as $vId) {
-                    $itemLink = "https://api.vmhgroupsmr.com/vendor/auth/{$vId}/project/{$ref}?uid=[RESPONDENT_ID]";
-                    $itemName = !empty($vName) && count($vIds) === 1 ? $vName : $vId;
-                    $stmt->execute([$pId, $vId, $itemName, $vCpi, $vLimit, $itemLink, $status]);
-                }
-            } catch (Throwable $e) {}
-        }
-
-        // Also save to JSON file fallback
-        $list = file_exists($allotFile) ? (json_decode((string)file_get_contents($allotFile), true) ?: []) : [];
-        foreach ($vIds as $vId) {
-            $itemLink = "https://api.vmhgroupsmr.com/vendor/auth/{$vId}/project/{$ref}?uid=[RESPONDENT_ID]";
-            $itemName = !empty($vName) && count($vIds) === 1 ? $vName : $vId;
-            $found = false;
-            foreach ($list as &$item) {
-                if (($item['project_id'] ?? '') === $pId && ($item['vendor_id'] ?? '') === $vId) {
-                    $item['vendor_name'] = $itemName;
-                    $item['vendor_cpi'] = $vCpi;
-                    $item['quota_limit'] = $vLimit;
-                    $item['entry_link'] = $itemLink;
-                    $item['status'] = $status;
-                    $item['updated_at'] = date('Y-m-d H:i:s');
-                    $found = true;
-                    break;
-                }
             }
-            unset($item);
-
-            if (!$found) {
-                $list[] = [
-                    'id' => time() . '_' . rand(100, 999),
-                    'project_id' => $pId,
-                    'vendor_id' => $vId,
-                    'vendor_name' => $itemName,
-                    'vendor_cpi' => $vCpi,
-                    'quota_limit' => $vLimit,
-                    'complete_count' => 0,
-                    'entry_link' => $itemLink,
-                    'status' => $status,
-                    'created_at' => date('Y-m-d H:i:s')
+            foreach ($vIds as $vId) {
+                $itemLink = "https://api.vmhgroupsmr.com/vendor/auth/{$vId}/project/{$ref}?uid=[RESPONDENT_ID]";
+                $itemName = !empty($vName) && count($vIds) === 1 ? $vName : $vId;
+                $row = [
+                    'project_id' => $pId, 'vendor_id' => $vId, 'vendor_name' => $itemName,
+                    'vendor_cpi' => $vCpi, 'quota_limit' => $vLimit, 'complete_count' => 0,
+                    'entry_link' => $itemLink, 'status' => $status,
                 ];
+                if ($editing) {
+                    $stmt->execute([$pId, $vId, $itemName, $vCpi, $vLimit, $itemLink, $status]);
+                    vmhAssignmentMirror($allotFile, $row + ['created_at' => date('Y-m-d H:i:s')], true);
+                } elseif (vmhCreateAssignment($db, $row, $ref, $allotFile) === null) {
+                    $skipped[] = $vId;
+                    continue;
+                }
+                $created[] = $vId;
             }
+        } catch (Throwable $e) {
+            vmhAssignmentError(503);
         }
-        @file_put_contents($allotFile, json_encode($list, JSON_PRETTY_PRINT), LOCK_EX);
-
+        if (!$created && $skipped) vmhAssignmentError(409);
+        vmhNotifyChange();
         echo json_encode([
             'success' => true,
-            'message' => 'Vendor allotment(s) saved successfully',
-            'allotted_count' => count($vIds),
-            'vendor_ids' => $vIds
+            'message' => $skipped ? 'Already Assigned pairs were skipped.' : 'Assignments saved.',
+            'allotted_count' => count($created), 'vendor_ids' => $created, 'skipped' => $skipped,
+            'entry_link' => count($vIds) === 1 ? $itemLink : null,
         ]);
         exit;
     }
@@ -4023,6 +4007,8 @@ if ($normalizedRoute === 'vendor/bulk-assign' || $normalizedRoute === 'manage/ve
         exit;
     }
 
+    if (!vmhStaffInventory(7)) vmhAssignmentError(403);
+    $skipped = [];
     $db = getDbConnection();
     if (!$db) {
         http_response_code(500);
@@ -4098,33 +4084,14 @@ if ($normalizedRoute === 'vendor/bulk-assign' || $normalizedRoute === 'manage/ve
             $ref = vmhPublicStudy((string)$projCode);
             $entryLink = "{$origin}/vendor/auth/{$vendorId}/project/{$ref}?uid=[RESPONDENT_ID]";
 
-            // Check if already in vendor_allotments
-            $chkAssignment = $db->prepare("SELECT id FROM vendor_allotments WHERE vendor_id = ? AND project_id = ? LIMIT 1");
-            $chkAssignment->execute([$vendorId, $projCode]);
-            $existingId = $chkAssignment->fetchColumn();
-
-            if ($existingId) {
-                $db->prepare("
-                    UPDATE vendor_allotments 
-                    SET vendor_cpi = ?, quota_limit = ?, entry_link = ?, status = 'Active', updated_at = NOW()
-                    WHERE id = ?
-                ")->execute([$finalCpi, $quotaLimit, $entryLink, $existingId]);
-                $assignmentId = $existingId;
-            } else {
-                $insAllot = $db->prepare("
-                    INSERT INTO vendor_allotments (
-                        vendor_id, project_id, vendor_name, vendor_cpi, quota_limit,
-                        complete_count, entry_link, status, created_at, updated_at
-                    ) VALUES (
-                        ?, ?, ?, ?, ?,
-                        0, ?, 'Active', NOW(), NOW()
-                    )
-                ");
-                $insAllot->execute([
-                    $vendorId, $projCode, $vendorName, $finalCpi, $quotaLimit,
-                    $entryLink
-                ]);
-                $assignmentId = (int)$db->lastInsertId();
+            $assignmentId = vmhCreateAssignment($db, [
+                'project_id' => (string)$projCode, 'vendor_id' => $vendorId, 'vendor_name' => $vendorName,
+                'vendor_cpi' => $finalCpi, 'quota_limit' => $quotaLimit, 'entry_link' => $entryLink,
+                'status' => 'Active', 'complete_count' => 0,
+            ], $ref, $DATA_DIR . '/vendor_allotments.json');
+            if ($assignmentId === null) {
+                $skipped[] = $ref;
+                continue;
             }
 
             $assignedResults[] = [
@@ -4139,6 +4106,8 @@ if ($normalizedRoute === 'vendor/bulk-assign' || $normalizedRoute === 'manage/ve
             ];
         }
 
+        if (!$assignedResults && $skipped) vmhAssignmentError(409);
+        if ($assignedResults) vmhNotifyChange();
         // Log bulk activity in MySQL log_table
         logActivity($db, 'vendorlists', $vendorId, 'Bulk Allotment', [
             'vendor_id' => $vendorId,
@@ -4152,16 +4121,14 @@ if ($normalizedRoute === 'vendor/bulk-assign' || $normalizedRoute === 'manage/ve
         echo json_encode([
             'success' => true,
             'message' => "Successfully assigned " . count($assignedResults) . " studies to {$vendorName} ({$vendorId})",
-            'count' => count($assignedResults),
+            'count' => count($assignedResults), 'skipped' => $skipped,
             'vendor_id' => $vendorId,
             'vendor_name' => $vendorName,
             'data' => $assignedResults
         ]);
         exit;
     } catch (Throwable $e) {
-        http_response_code(500);
-        echo json_encode(['success' => false, 'message' => 'Bulk allotment failed: ' . $e->getMessage()]);
-        exit;
+        vmhAssignmentError(503);
     }
 }
 

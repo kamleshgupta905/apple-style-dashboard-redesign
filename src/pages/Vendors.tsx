@@ -19,7 +19,7 @@ import {
   X,
 } from "lucide-react";
 import { api, type Allotment, type Vendor, type Project } from "../lib/api";
-import { getPublicOrigin } from "../lib/data";
+import { useAssignmentGuard } from "../lib/useAssignmentGuard";
 import { useQuery } from "../lib/useQuery";
 import { exportCSV, formatDate, initials, money, num } from "../lib/utils";
 import { cn } from "../utils/cn";
@@ -594,6 +594,7 @@ function AssignStudyToVendorModal({
   onSaved: () => void;
 }) {
   const { toast } = useFeedback();
+  const guard = useAssignmentGuard(!!vendor);
   const studiesQuery = useQuery(async () => {
     const res = await api.get<{ data: Project[] }>("/manage/projects");
     return res.data || [];
@@ -626,7 +627,8 @@ function AssignStudyToVendorModal({
     );
   });
 
-  const selectedStudies = studies.filter((p) => selectedProjectIds.includes(String(p.project_id)));
+  const assigned = (p: Project) => guard.assigned(vendor.code, String(p.project_id));
+  const selectedStudies = studies.filter((p) => !assigned(p) && selectedProjectIds.includes(String(p.project_id)));
   const pctNum = Math.max(1, Math.min(100, num(sharePct, 70)));
   const avgClientCpi =
     selectedStudies.length > 0
@@ -642,19 +644,19 @@ function AssignStudyToVendorModal({
   };
 
   const selectAllFiltered = () => {
-    const ids = filteredStudies.map((p) => String(p.project_id));
+    const ids = filteredStudies.filter(p => !assigned(p)).map((p) => String(p.project_id));
     setSelectedProjectIds((prev) => Array.from(new Set([...prev, ...ids])));
   };
 
   const clearStudies = () => setSelectedProjectIds([]);
 
   const save = async () => {
+    if (busy || !guard.ready) return;
     if (selectedStudies.length === 0) return toast("Select at least one study to assign.", "error");
     if (num(quota) <= 0) return toast("Quota must be greater than zero.", "error");
 
     setBusy(true);
     try {
-      const origin = getPublicOrigin();
       const links: string[] = [];
       const CHUNK = 10;
 
@@ -664,7 +666,7 @@ function AssignStudyToVendorModal({
           chunk.map(async (study) => {
             const pId = String(study.project_id);
             const vCpi = Number(((num(study.cpi) * pctNum) / 100).toFixed(2));
-            const res = await api.post<any>("/vendor/allot", {
+            const res = await guard.create({
               project_id: pId,
               vendor_id: vendor.code,
               vendor_name: vendor.name,
@@ -672,22 +674,21 @@ function AssignStudyToVendorModal({
               quota_limit: num(quota),
               status: "Active",
             });
+            if (!res) return null;
             return (
-              res?.entry_link ||
-              `${origin}/#/prescreener?pid=${encodeURIComponent(await publicStudyId(pId))}&vid=${encodeURIComponent(vendor.code)}&uid=[RESPONDENT_ID]`
+              res.entry_link ||
+              `https://api.vmhgroupsmr.com/#/prescreener?pid=${encodeURIComponent(await publicStudyId(pId))}&vid=${encodeURIComponent(vendor.code)}&uid=[RESPONDENT_ID]`
             );
           }),
         );
-        links.push(...results);
+        links.push(...results.filter((r): r is string => r !== null));
       }
 
-      if (links.length === 1) {
-        navigator.clipboard?.writeText?.(links[0]);
-        toast(`Assigned ${vendor.name} to 1 study! Entry link copied.`);
-      } else {
-        navigator.clipboard?.writeText?.(links.join("\n"));
-        toast(`Assigned ${vendor.name} to ${selectedStudies.length} studies! All links copied.`);
-      }
+      if (!links.length) return toast("Already Assigned. Existing assignments are unchanged.", "error");
+      navigator.clipboard?.writeText?.(links.join("\n"));
+      const skipped = selectedStudies.length - links.length;
+      toast(`Assigned ${links.length} new ${links.length === 1 ? "study" : "studies"} to ${vendor.name}.` +
+        (skipped ? ` Already Assigned · ${skipped} skipped.` : " Links copied."));
       onSaved();
       onClose();
     } catch (e: any) {
@@ -709,7 +710,7 @@ function AssignStudyToVendorModal({
           <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>
-          <Button loading={busy} onClick={save} disabled={selectedStudies.length === 0}>
+          <Button loading={busy} onClick={save} disabled={!guard.ready || selectedStudies.length === 0}>
             Assign {selectedStudies.length > 0 ? `${selectedStudies.length} ` : ""}stud{selectedStudies.length === 1 ? "y" : "ies"}
           </Button>
         </>
@@ -754,17 +755,20 @@ function AssignStudyToVendorModal({
             />
           </div>
 
+          {guard.error ? <p role="alert" className="mb-2 text-sm text-red">Couldn’t verify assignments. Reopen this window to retry.</p>
+            : !guard.ready ? <p role="status" className="mb-2 text-sm text-ink-2">Checking assignments…</p>
+            : filteredStudies.some(assigned) && <p role="status" className="mb-2 text-sm text-orange">Already Assigned studies are skipped. Use Edit allotment to change them.</p>}
           <div className="max-h-56 overflow-y-auto rounded-2xl border border-line bg-fill/20 p-1 divide-y divide-line/40">
             {filteredStudies.length === 0 ? (
               <p className="py-6 text-center text-[12px] text-ink-3">No studies match "{studySearch}".</p>
             ) : (
               filteredStudies.map((p) => {
                 const pid = String(p.project_id);
-                const checked = selectedProjectIds.includes(pid);
+                const existing = assigned(p);
+                const checked = !existing && selectedProjectIds.includes(pid);
                 return (
                   <label
                     key={p.id || pid}
-                    onClick={() => toggleStudy(pid)}
                     className={cn(
                       "flex items-center gap-3 rounded-xl px-3 py-2 cursor-pointer transition select-none",
                       checked ? "bg-accent-soft/40 text-accent font-medium" : "hover:bg-fill text-ink",
@@ -773,14 +777,15 @@ function AssignStudyToVendorModal({
                     <input
                       type="checkbox"
                       checked={checked}
-                      onChange={() => {}}
+                      disabled={!guard.ready || existing || busy}
+                      onChange={() => toggleStudy(pid)}
                       className="h-4 w-4 rounded accent-accent cursor-pointer"
                     />
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-[13px]">{p.project_name}</p>
                       <p className="font-mono text-[11px] text-ink-3">#{pid}</p>
                     </div>
-                    <Badge tone="gray">{money(p.cpi)} CPI</Badge>
+                    {existing ? <Badge tone="orange">Already Assigned</Badge> : <Badge tone="gray">{money(p.cpi)} CPI</Badge>}
                     <StatusBadge status={p.status || "Live"} />
                   </label>
                 );
