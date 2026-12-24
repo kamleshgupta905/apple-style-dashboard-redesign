@@ -110,16 +110,13 @@ function VendorAssignedSurveys() {
       .map((allot: any) => {
         const pId = String(allot.project_id);
         const name = studyTitle;
-        const st = /^paused?$/i.test(allot.status) ? "Pause" : /^active$/i.test(allot.status) ? "Live" : allot.status || "Live";
+        const st = allotmentsQuery.error ? "Unavailable" : allot.status;
         const cpi = num(allot.vendor_cpi);
         const target = num(allot.quota_limit);
         const completes = deliveredCount(allot, outcomes.data || []);
         const loi = num(allot.loi, 15);
         const ir = num(allot.ir, 75);
-        const origin = getPublicOrigin();
-        const link =
-          allot.entry_link ||
-          `${origin}/#/prescreener?pid=${encodeURIComponent(pId)}&vid=${encodeURIComponent(activeVendorCode)}&uid=[YOUR_UID]`;
+        const link = st === "Live" ? allot.entry_link : undefined;
 
         return {
           id: pId,
@@ -138,7 +135,7 @@ function VendorAssignedSurveys() {
         if (t && !s.id.toLowerCase().includes(t) && !s.name.toLowerCase().includes(t)) return false;
         return true;
       });
-  }, [myAllotments, search, status, activeVendorCode, outcomes.data]);
+  }, [myAllotments, search, status, allotmentsQuery.error, outcomes.data]);
 
   if (allotmentsQuery.error && !allotmentsQuery.data) {
     return <ErrorState message={allotmentsQuery.error} onRetry={allotmentsQuery.reset} />;
@@ -203,7 +200,7 @@ function VendorAssignedSurveys() {
       key: "action",
       header: "Tracking Link",
       align: "right",
-      render: (s) => !/^(active|live)$/i.test(s.status) ? <span className="text-ink-3">Unavailable</span> : (
+      render: (s) => !s.entryLink ? <span className="text-ink-3">Unavailable</span> : (
         <div className="flex items-center justify-end gap-1.5">
           <Button
             size="sm"
@@ -241,7 +238,7 @@ function VendorAssignedSurveys() {
     <div>
       <PageHeader
         title="Assigned Surveys"
-        subtitle={`Live studies provided to your panel (${activeVendorCode}) with active tracking links.`}
+        subtitle="You can copy or test a tracking link when the study is live."
         actions={
           <Button
             variant="secondary"
@@ -282,7 +279,7 @@ function VendorAssignedSurveys() {
             >
               <option value="all">Any status</option>
               <option value="Live">Live</option>
-              <option value="Pause">Pause</option>
+              <option value="Paused">Paused</option>
               <option value="Closed">Closed</option>
             </Select>
           </div>

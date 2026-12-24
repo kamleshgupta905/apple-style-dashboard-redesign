@@ -56,7 +56,7 @@ function vmhSupplyStudies(string $vendor, array $assignments, array $manual): ar
             $ref = $study['ref'];
         }
         if (!in_array(strtolower(trim($study['status'] ?? '')), ['live','active'], true)) continue;
-        if (vmhHold($ref, $vendor)) continue;
+        if (vmhHold($ref, $vendor) || vmhAssignmentBlock($ref, $vendor)) continue;
         $studies[$ref] = [
             'survey_id' => $ref, 'survey_name' => 'VMH Research Study', 'brand' => 'VMH GROUP',
             'cpi' => round((float)($row['vendor_cpi'] ?? 0), 2), 'currency' => 'USD',

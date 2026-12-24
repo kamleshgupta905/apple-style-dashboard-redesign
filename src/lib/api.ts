@@ -353,6 +353,13 @@ async function fetchMergedAllotments(): Promise<{ rows: any[]; supaOk: boolean }
   });
   if (vendorSession()) {
     const safe = await vendorRows(rows);
+    // Only confirmed live assignments get a tracking link. Keep paused rows visible.
+    for (const row of safe) {
+      const value = String(row.status || "").trim();
+      row.status = /^(active|live)$/i.test(value) ? "Live" : /^closed$/i.test(value) ? "Closed"
+        : /^unavailable$/i.test(value) || !value ? "Unavailable" : "Paused";
+      if (row.status !== "Live") row.entry_link = undefined;
+    }
     const unique = new Map(safe.map(r => [JSON.stringify([r.vendor_id, r.project_id]), r]));
     return { rows: [...unique.values()], supaOk: !supaRes.error };
   }

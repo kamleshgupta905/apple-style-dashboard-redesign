@@ -30,6 +30,10 @@ try {
         vmhHoldKey($held) => 'Paused',
         vmhHoldKey($panelOnly, 'QA') => 'Paused',
     ]));
+    file_put_contents($DATA_DIR . '/vendor_allotments.json', json_encode([[
+        'vendor_id' => 'QA', 'status' => 'Paused', 'entry_link' => '/project/VMHPI999999?uid=[RESPONDENT_ID]',
+    ]]));
+    checkRouting(vmhStudyBlock('VMHPI999999', 'qa') === 'Paused' && !vmhStudyBlock('VMHPI999999', 'other'), 'Legacy vendor hold');
     checkRouting(vmhHold($held, 'QA') === 'Paused' && vmhHold($held, 'other') === 'Paused', 'Global hold');
     checkRouting(vmhHold($panelOnly, 'qa') === 'Paused' && !vmhHold($panelOnly, 'other'), 'Panel-only hold');
     foreach (['held-study', 'one-panel'] as $id) {
@@ -37,9 +41,27 @@ try {
         checkRouting(!vmhSupplyStudies('QA', [$assignment], [$id => ['status' => 'Live']]), 'Hold must suppress supply feed');
     }
 } finally {
+    unlink($DATA_DIR . '/vendor_allotments.json');
     unlink(vmhHoldFile());
     rmdir($DATA_DIR);
 }
+
+// Manual project pauses also apply when the vendor assignment is still active.
+function vmhSupabaseReq(string $method, string $path): array {
+    checkRouting($method === 'GET' && str_starts_with($path, 'smr_projects?select=project_id,status'), 'Read only project status');
+    return ['ok' => true, 'data' => [
+        ['project_id' => 'PRJ-42', 'status' => 'Pause'],
+        ['project_id' => 'VMHPI000124', 'status' => 'Closed'],
+    ]];
+}
+checkRouting(vmhStudyBlock(vmhStudyId('PRJ-42'), 'QA') === 'Paused', 'Manual project pause');
+checkRouting(vmhStudyBlock('VMHPI000124', 'QA') === 'Closed', 'Manual project closure');
+checkRouting(vmhStudyBlock('VMHPI000123', 'QA') === null, 'Independent live project');
+checkRouting(vmhStudyBlock($panelOnly, 'QA') === 'Paused' && !vmhStudyBlock($panelOnly, 'other'), 'Assignment isolated by vendor');
+foreach (['Pause', 'paused', 'ON HOLD', 'Inactive', ''] as $state) {
+    checkRouting(vmhBlockedStatus($state) === 'Paused', 'Non-live status ' . $state);
+}
+checkRouting(!vmhBlockedStatus('Live') && !vmhBlockedStatus('ACTIVE'), 'Live or active assignment');
 
 $panel = ['vendor_id' => 'QA', 'status' => 'Active', 'project_id' => 'manual-1',
     'vendor_cpi' => 1.25, 'quota_limit' => 5, 'complete_count' => 2];

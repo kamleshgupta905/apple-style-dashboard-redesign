@@ -399,9 +399,8 @@ export function Dashboard({ userName }: { userName: string }) {
                   <ul className="space-y-3 max-h-[460px] overflow-y-auto pr-1">
                     {myAllots.map((a: any) => {
                       const studyTitle = "VMH Research Study";
-                      const link =
-                        a.entry_link ||
-                        `https://api.vmhgroupsmr.com/#/prescreener?pid=${encodeURIComponent(a.project_id)}&vid=${encodeURIComponent(activeVendorCode)}&uid=[YOUR_UID]`;
+                      const status = allotmentsQuery.error ? "Unavailable" : a.status;
+                      const link = status === "Live" && a.entry_link;
                       return (
                         <li key={a.id || a.project_id} className="rounded-xl border border-line p-3 bg-fill/30 hover:border-accent/30 transition">
                           <div className="flex items-start justify-between mb-1.5 gap-2">
@@ -413,12 +412,11 @@ export function Dashboard({ userName }: { userName: string }) {
                           </div>
                           <div className="flex items-center justify-between text-[11px] text-ink-3 mb-2.5 tabular">
                             <span>Quota: {deliveredCount(a, vendorLeads)}/{a.quota_limit}</span>
-                            <StatusBadge status={a.status || "Live"} />
+                            <StatusBadge status={status} />
                           </div>
-                          <div className="flex gap-1.5">
+                          {link && <div className="flex gap-1.5">
                             <Button
                               size="sm"
-                              disabled={!/^(live|active)$/i.test(a.status || "Active")}
                               variant="secondary"
                               className="!h-7 !text-[11px] flex-1"
                               icon={<Copy size={11} />}
@@ -431,7 +429,6 @@ export function Dashboard({ userName }: { userName: string }) {
                             </Button>
                             <Button
                               size="sm"
-                              disabled={!/^(live|active)$/i.test(a.status || "Active")}
                               variant="ghost"
                               className="!h-7 !text-[11px]"
                               icon={<ExternalLink size={11} />}
@@ -444,7 +441,7 @@ export function Dashboard({ userName }: { userName: string }) {
                             >
                               Test
                             </Button>
-                          </div>
+                          </div>}
                         </li>
                       );
                     })}
