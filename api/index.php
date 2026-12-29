@@ -61,12 +61,26 @@ define('SMR_SESSION_TOKEN', 'authenticated_vmhgroup');
 // Deployments never touch that path, so it survives every deploy. The repo
 // ships only config/smr_secrets.example.php (placeholders, no real values).
 // Env var SMR_SECRETS_FILE can override the path.
-function smrSecretConfig(): array {
+function smrConfigPaths(): array {
     $candidates = [];
     $envFile = getenv('SMR_SECRETS_FILE');
     if ($envFile) $candidates[] = $envFile;
     $candidates[] = '/home/u839355029/config/smr_secrets.php';
-    foreach ($candidates as $f) {
+    return $candidates;
+}
+
+function smrPrivateConfigDir(): ?string {
+    $root = realpath($_SERVER['DOCUMENT_ROOT'] ?? dirname(__DIR__));
+    foreach (smrConfigPaths() as $file) {
+        if (!is_file($file)) continue;
+        $dir = realpath(dirname($file));
+        if ($dir && $root && !str_starts_with($dir . DIRECTORY_SEPARATOR, $root . DIRECTORY_SEPARATOR)) return $dir;
+    }
+    return null;
+}
+
+function smrSecretConfig(): array {
+    foreach (smrConfigPaths() as $f) {
         if ($f && is_file($f)) {
             $cfg = require $f;
             if (is_array($cfg)) return $cfg;
@@ -1407,14 +1421,16 @@ if ($normalizedRoute === 'survey/age-exit') {
 if ($normalizedRoute === 'auth/session' && $method === 'GET') {
     header('Cache-Control: private, no-store');
     $session = null;
-    if (!vmhStaffInventory(0, $session)) {
+    if (!vmhStaffInventory(0, $session, true)) {
         $offline = !empty($session['unavailable']);
         http_response_code($offline ? 503 : 401);
         echo json_encode(['success' => false, 'message' => $offline ? 'Account service temporarily unavailable.' : 'Session expired.']);
         exit;
     }
+    // Older open tabs schedule a JS timer from expiresIn. A year would overflow it.
+    $nextCheck = min(SMR_SESSION_CHECK, max(0, $session['until'] - time()));
     echo json_encode(['success' => true, 'userId' => $session['userId'], 'username' => $session['username'],
-        'expiresIn' => max(0, $session['until'] - time())]);
+        'checkAfter' => $nextCheck, 'expiresIn' => $nextCheck]);
     exit;
 }
 

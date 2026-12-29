@@ -239,7 +239,7 @@ function vmhSecondaryStaff(string $username, string $password): ?array {
 
 // The SPA and the supplier feed share this gateway. Only a logged-in staff
 // session can receive raw marketplace rows, even when a partner opens the API.
-function vmhStaffInventory(int $manage = 0, ?array &$session = null): bool {
+function vmhStaffInventory(int $manage = 0, ?array &$session = null, bool $renew = false): bool {
     $token = $_SERVER['HTTP_X_SMR_AUTH'] ?? $_SERVER['HTTP_AUTHORIZATION'] ?? '';
     if (!$token || !hash_equals(SMR_SESSION_TOKEN, preg_replace('/^Bearer\s+/i', '', $token))) return false;
     if (empty($_COOKIE['SMRRecords'])) return false;
@@ -252,19 +252,57 @@ function vmhStaffInventory(int $manage = 0, ?array &$session = null): bool {
     $uid = (int)($_SESSION['uid'] ?? 0);
     $secondary = (int)($_SESSION['inventory_staff'] ?? 0);
     $session = ['userId' => $secondary ?: $uid, 'username' => $_SESSION['account'] ?? null, 'until' => (int)($_SESSION['until'] ?? 0)];
-    $valid = $session['until'] > time() && (!$manage || !empty($_SESSION['manage'][$manage]));
-    session_write_close();
-    if (!$valid) return false;
-    if ($secondary > 0) return true;
-    if (!$uid) return false;
     try {
-        $stmt = getDbConnection()->prepare("SELECT u.role_id, r.role AS role_name FROM users u LEFT JOIN roles r ON r.id = u.role_id WHERE u.id = ? AND (u.is_active = 'Y' OR u.is_active IS NULL)");
-        $stmt->execute([$uid]);
-        $staff = $stmt->fetch(PDO::FETCH_ASSOC);
-        return $staff && vmhStaffRole($staff);
+        if ($session['until'] <= time() || (!$uid && !$secondary)) return false;
+        $refresh = (int)($_SESSION['checked'] ?? 0) <= time() - SMR_SESSION_CHECK;
+        if ($secondary && ($refresh || $manage)) {
+            // Check the same account that signed in, without retrieving its password.
+            $res = vmhSupabaseReq('GET', 'smr_users?select=id,username,role_id,role_name,is_active,status,menu_permissions,granular_permissions&id=eq.' . $secondary . '&limit=1');
+            if (!$res['ok'] || !is_array($res['data'])) {
+                $session['unavailable'] = true;
+                return false;
+            }
+            $staff = $res['data'][0] ?? null;
+            if (!$staff || (int)$staff['id'] !== $secondary || !vmhStaffRole($staff)
+                || ($session['username'] && strcasecmp($session['username'], $staff['username']) !== 0)) {
+                $_SESSION = [];
+                return false;
+            }
+            smrSetSessionPermissions($staff);
+            $_SESSION['checked'] = time();
+        } elseif (!$secondary) {
+            $db = getDbConnection();
+            $stmt = $db->prepare("SELECT u.username, u.role_id, r.role AS role_name FROM users u LEFT JOIN roles r ON r.id = u.role_id WHERE u.id = ? AND (u.is_active = 'Y' OR u.is_active IS NULL)");
+            $stmt->execute([$uid]);
+            $staff = $stmt->fetch(PDO::FETCH_ASSOC);
+            if (!$staff || !vmhStaffRole($staff)
+                || ($session['username'] && strcasecmp($session['username'], $staff['username']) !== 0)) {
+                $_SESSION = [];
+                return false;
+            }
+            if ($manage) {
+                $permissions = $db->prepare('SELECT menu_id, edit FROM menu_permissions WHERE user_id = ?');
+                $permissions->execute([$uid]);
+                $rows = $permissions->fetchAll(PDO::FETCH_ASSOC);
+                $staff['menu_permissions'] = array_column($rows, 'menu_id');
+                $staff['granular_permissions'] = array_column($rows, null, 'menu_id');
+                smrSetSessionPermissions($staff);
+            }
+        }
+        if ($manage && empty($_SESSION['manage'][$manage])) return false;
+        if ($renew) {
+            if (!smrRenewSession()) {
+                $session['unavailable'] = true;
+                return false;
+            }
+            $session['until'] = $_SESSION['until'];
+        }
+        return true;
     } catch (Throwable $e) {
         $session['unavailable'] = true;
         return false;
+    } finally {
+        session_write_close();
     }
 }
 
