@@ -239,15 +239,20 @@ function vmhSecondaryStaff(string $username, string $password): ?array {
 
 // The SPA and the supplier feed share this gateway. Only a logged-in staff
 // session can receive raw marketplace rows, even when a partner opens the API.
-function vmhStaffInventory(int $manage = 0): bool {
+function vmhStaffInventory(int $manage = 0, ?array &$session = null): bool {
     $token = $_SERVER['HTTP_X_SMR_AUTH'] ?? $_SERVER['HTTP_AUTHORIZATION'] ?? '';
     if (!$token || !hash_equals(SMR_SESSION_TOKEN, preg_replace('/^Bearer\s+/i', '', $token))) return false;
     if (empty($_COOKIE['SMRRecords'])) return false;
     require_once __DIR__ . '/compliance.php';
-    if (!complianceSession()) return false;
+    $unavailable = false;
+    if (!complianceSession(false, $unavailable)) {
+        if ($unavailable) $session = ['unavailable' => true];
+        return false;
+    }
     $uid = (int)($_SESSION['uid'] ?? 0);
     $secondary = (int)($_SESSION['inventory_staff'] ?? 0);
-    $valid = ($_SESSION['until'] ?? 0) > time() && (!$manage || !empty($_SESSION['manage'][$manage]));
+    $session = ['userId' => $secondary ?: $uid, 'username' => $_SESSION['account'] ?? null, 'until' => (int)($_SESSION['until'] ?? 0)];
+    $valid = $session['until'] > time() && (!$manage || !empty($_SESSION['manage'][$manage]));
     session_write_close();
     if (!$valid) return false;
     if ($secondary > 0) return true;
@@ -258,6 +263,7 @@ function vmhStaffInventory(int $manage = 0): bool {
         $staff = $stmt->fetch(PDO::FETCH_ASSOC);
         return $staff && vmhStaffRole($staff);
     } catch (Throwable $e) {
+        $session['unavailable'] = true;
         return false;
     }
 }
