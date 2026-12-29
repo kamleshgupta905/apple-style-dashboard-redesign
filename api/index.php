@@ -725,7 +725,7 @@ function vmhSupabaseSyncOutcome(array $ctx): array {
     return ['synced' => $leadSynced, 'already_completed' => $alreadyCompleted];
 }
 
-if ($normalizedRoute === 'partner/credential' || str_starts_with($normalizedRoute, 'supply/')) {
+if ($normalizedRoute === 'survey/next' || $normalizedRoute === 'partner/credential' || str_starts_with($normalizedRoute, 'supply/')) {
     require __DIR__ . '/supply.php';
 }
 
@@ -2311,8 +2311,8 @@ if (
 
     // Extract path parameters if routed as /vendor/auth/{vendor}/project/{id}
     if (preg_match('#auth/([^/]+)/project/([^/?]+)#', $normalizedRoute, $pm)) {
-        $vendorId = $pm[1];
-        $surveyId = $pm[2];
+        $vendorId = rawurldecode($pm[1]);
+        $surveyId = rawurldecode($pm[2]);
     }
 
     if (empty($surveyId)) {
@@ -2869,6 +2869,27 @@ if (
         ]);
     }
 
+    // A normal screen-out is an intermediate outcome when another assigned
+    // study is available. Send the panel its final callback only at the end.
+    if ($statusParam === 'terminate' && $shouldCountOutcome && $hasResolvedVendor && $hasResolvedProject
+        && ($leadRecord || $supaLeadRecord) && !str_starts_with($normalizedRoute, 'survey/return-preview')) {
+        require_once __DIR__ . '/supply.php';
+        try {
+            $next = vmhNextAssignment($vendorId, $uid, [$callbackRef, (string)$surveyId]);
+            if ($next) {
+                header('Cache-Control: no-store');
+                header('Referrer-Policy: no-referrer');
+                // Start a normal entry so the next callback can resolve the new
+                // project even when a provider sends back only the respondent ID.
+                header('Location: /vendor/auth/' . rawurlencode($vendorId) . '/project/' . rawurlencode($next)
+                    . '?uid=' . rawurlencode($uid), true, 303);
+                exit;
+            }
+        } catch (Throwable $e) {
+            error_log('Could not check next study. Returning to the panel.');
+        }
+    }
+
     // Lookup Vendor Redirect URLs & Secret Key (MySQL first, then JSON, then Supabase smr_vendors)
     $vendorObj = null;
     if ($hasResolvedVendor && $db) {
@@ -2957,7 +2978,7 @@ if (
     $isPreviewMode = !empty($_GET['preview']) || !empty($_GET['preview_mode']);
     $isTest = vmhTestOutcome($uid, $_GET);
 
-    // Direct study callbacks always return to the assigned vendor.
+    // Terminal outcomes return to the assigned vendor.
 
     // Direct Branded End Page Rendering for /survey/complete, /survey/terminate, /survey/overquota, /survey/security
     // OR when preview mode is on, OR vendor return points back to SMR preview

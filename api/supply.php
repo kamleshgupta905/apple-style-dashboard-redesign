@@ -48,6 +48,7 @@ function vmhSupplyStudies(string $vendor, array $assignments, array $manual): ar
         $bound = preg_match('~/project/(VMH-S[A-F0-9]{18})(?:[?]|$)~', $row['entry_link'] ?? '', $match);
         if (!$bound && isset($manual[$pid])) {
             $study = $manual[$pid];
+            if (array_key_exists('live_url', $study) && empty($study['live_url'])) continue;
             $ref = vmhStudyId($pid);
         } else {
             $study = vmhRoute($bound ? $match[1] : $pid);
@@ -70,6 +71,98 @@ function vmhSupplyStudies(string $vendor, array $assignments, array $manual): ar
     return $studies;
 }
 
+function vmhInventoryRows(string $query): array {
+    $result = vmhSupabaseReq('GET', $query);
+    if (!$result['ok'] || !is_array($result['data'])) throw new RuntimeException('Inventory unavailable');
+    return $result['data'];
+}
+
+// Both the respondent router and the API use the same live assignments.
+function vmhVendorInventory(string $vendor): array {
+    global $DATA_DIR;
+    $rows = vmhInventoryRows('smr_vendor_allotments?select=project_id,vendor_id,status,quota_limit,complete_count,vendor_cpi,entry_link&vendor_id=eq.' . rawurlencode($vendor));
+    $assigned = [];
+    try {
+        $conn = getDbConnection();
+        if ($conn) {
+            $stmt = $conn->prepare('SELECT * FROM vendor_allotments WHERE vendor_id = ?');
+            $stmt->execute([$vendor]);
+            $assigned = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        }
+    } catch (Throwable $e) {}
+    if (!$assigned) $assigned = json_decode((string)@file_get_contents($DATA_DIR . '/vendor_allotments.json'), true) ?: [];
+    $byProject = [];
+    foreach (array_merge($assigned, $rows) as $item) {
+        if (strcasecmp(trim($item['vendor_id'] ?? ''), $vendor) !== 0) continue;
+        $pid = (string)$item['project_id'];
+        $existing = $byProject[$pid] ?? null;
+        if ($existing) {
+            // A stale mirror must not reopen a paused or full assignment, or
+            // discard the provider-specific reference saved by the gateway.
+            if (vmhBlockedStatus((string)($existing['status'] ?? ''))) $item['status'] = $existing['status'] ?? 'Paused';
+            $item['complete_count'] = max((int)($item['complete_count'] ?? 0), (int)($existing['complete_count'] ?? 0));
+            if (!empty($existing['quota_limit']) && $item['complete_count'] >= (int)$existing['quota_limit']) $item['status'] = 'Closed';
+            if (str_contains($existing['entry_link'] ?? '', '/project/VMH-S') && !str_contains($item['entry_link'] ?? '', '/project/VMH-S')) {
+                $item['entry_link'] = $existing['entry_link'];
+            }
+        }
+        $byProject[$pid] = $item;
+    }
+    $manual = [];
+    if ($byProject) {
+        $manual = array_column(vmhInventoryRows('smr_projects?select=project_id,status,loi,ir,live_url'), null, 'project_id');
+    }
+    return vmhSupplyStudies($vendor, $byProject, $manual);
+}
+
+function vmhPickNext(array $studies, array $attempted): ?string {
+    $seen = array_fill_keys(array_map('strval', $attempted), true);
+    $best = null;
+    foreach ($studies as $ref => $study) {
+        if (isset($seen[$ref]) || $study['status'] !== 'Live') continue;
+        if ($study['quota_limit'] && !$study['remaining_quota']) continue;
+        if ($best === null || $study['cpi'] > $studies[$best]['cpi']) $best = $ref;
+    }
+    return $best;
+}
+
+function vmhNextAssignment(string $vendor, string $uid, array $attempted = []): ?string {
+    if ($vendor === '' || vmhIsPlaceholderUid($uid)) return null;
+    $partners = vmhInventoryRows('smr_vendors?select=vendor_code,status&vendor_code=eq.' . rawurlencode($vendor) . '&limit=1');
+    $partner = $partners[0] ?? [];
+    if (($partner['vendor_code'] ?? '') !== $vendor ||
+        !in_array(strtolower(trim($partner['status'] ?? '')), ['active','y','1'], true)) return null;
+    $studies = vmhVendorInventory($vendor);
+    if (!$studies) return null;
+    $history = vmhInventoryRows('smr_leads?select=project_id,status&vendor_code=eq.' . rawurlencode($vendor)
+        . '&uid=eq.' . rawurlencode($uid) . '&limit=1000');
+    if (count($history) >= 1000) return null;
+    foreach ($history as $lead) {
+        $id = (string)($lead['project_id'] ?? '');
+        if ($id !== '') $attempted[] = $id;
+    }
+    $seen = [];
+    foreach (array_unique($attempted) as $id) {
+        $seen[] = $id;
+        if (!str_starts_with($id, 'VMH')) {
+            $seen[] = vmhPublicStudy($id);
+            $seen[] = vmhStudyId($id);
+        }
+    }
+    return vmhPickNext($studies, $seen);
+}
+
+if (($normalizedRoute ?? '') === 'survey/next' && $method === 'POST') {
+    header('Cache-Control: private, no-store');
+    $prior = array_values(array_filter(array_slice((array)($body['attempted'] ?? []), 0, 500), 'is_string'));
+    try {
+        $next = vmhNextAssignment(trim((string)($body['vendor'] ?? '')), trim((string)($body['uid'] ?? '')), $prior);
+        vmhSupplyReply(200, ['next' => $next]);
+    } catch (Throwable $e) {
+        vmhSupplyReply(503, ['error' => 'Could not check for surveys. Please retry.']);
+    }
+}
+
 if (($normalizedRoute ?? '') === 'partner/credential') {
     header('Cache-Control: private, no-store');
     if ($method !== 'POST' || !vmhStaffInventory(8)) {
@@ -77,7 +170,7 @@ if (($normalizedRoute ?? '') === 'partner/credential') {
     }
     $code = trim((string)($body['code'] ?? ''));
     $action = $body['action'] ?? '';
-    if (!$code || !in_array($action, ['copy', 'rotate', 'provision'], true)) vmhSupplyReply(400, ['error' => 'Invalid request.']);
+    if (!$code || !in_array($action, ['copy', 'rotate', 'provision', 'check'], true)) vmhSupplyReply(400, ['error' => 'Invalid request.']);
     $found = vmhSupplyRows('smr_vendors?select=vendor_code&vendor_code=eq.' . rawurlencode($code) . '&limit=1');
     if (($found[0]['vendor_code'] ?? null) !== $code) vmhSupplyReply(404, ['error' => 'Partner not found.']);
     $lock = @fopen(vmhRouteCache() . '.credentials.lock', 'c');
@@ -91,13 +184,27 @@ if (($normalizedRoute ?? '') === 'partner/credential') {
         $key = $current ?? substr(hash('sha256', "vmh-supply-key::{$id}::v1"), 0, 32);
         vmhSupplyReply(200, ['accessKey' => $key]);
     }
-    if ($action === 'rotate' || !$current) {
+    if ($action === 'rotate' || ($action === 'provision' && !$current)) {
         foreach ($map as $k => $_) if (strtolower((string)$k) === $id) unset($map[$k]);
         $map[$code] = bin2hex(random_bytes(16));
         $saved = vmhSupabaseReq('POST', 'smr_security_policy?on_conflict=key', [
             'key' => 'vendor_api_keys', 'name' => 'vendor_api_keys', 'value' => (object)$map, 'updated_at' => gmdate('c')
         ], ['Prefer: resolution=merge-duplicates,return=minimal']);
         if (!$saved['ok']) vmhSupplyReply(503, ['error' => 'Could not save the key.']);
+    }
+    if ($action === 'provision' || $action === 'check') {
+        $stored = array_change_key_case($map)[$id] ?? substr(hash('sha256', "vmh-supply-key::{$id}::v1"), 0, 32);
+        if (!is_string($stored) || vmhSupplyVendor(strtolower($stored)) !== $code) {
+            vmhSupplyReply(503, ['error' => 'Could not confirm partner access.']);
+        }
+        flock($lock, LOCK_UN);
+        fclose($lock);
+        try {
+            $count = count(vmhVendorInventory($code));
+        } catch (Throwable $e) {
+            vmhSupplyReply(503, ['error' => 'Partner saved. Could not load inventory.']);
+        }
+        vmhSupplyReply(200, ['connected' => true, 'total' => $count]);
     }
     vmhSupplyReply(200, []);
 }
@@ -120,26 +227,11 @@ if (!preg_match('~^supply/projects(?:/([^/]+))?$~D', $normalizedRoute, $parts)) 
 }
 $key = $_SERVER['HTTP_ACCESS_KEY'] ?? $_SERVER['HTTP_X_ACCESS_KEY'] ?? $_SERVER['HTTP_X_API_KEY'] ?? '';
 $vendor = vmhSupplyVendor(strtolower(trim($key)));
-$rows = vmhSupplyRows('smr_vendor_allotments?select=project_id,vendor_id,status,quota_limit,complete_count,vendor_cpi,entry_link&vendor_id=eq.' . rawurlencode($vendor));
-$assigned = [];
 try {
-    $conn = getDbConnection();
-    if ($conn) {
-        $stmt = $conn->prepare('SELECT * FROM vendor_allotments WHERE vendor_id = ?');
-        $stmt->execute([$vendor]);
-        $assigned = $stmt->fetchAll(PDO::FETCH_ASSOC);
-    }
-} catch (Throwable $e) {}
-if (!$assigned) $assigned = json_decode((string)@file_get_contents($DATA_DIR . '/vendor_allotments.json'), true) ?: [];
-$byProject = [];
-foreach (array_merge($assigned, $rows) as $item) {
-    if (strcasecmp(trim($item['vendor_id'] ?? ''), $vendor) === 0) $byProject[$item['project_id']] = $item;
+    $studies = vmhVendorInventory($vendor);
+} catch (Throwable $e) {
+    vmhSupplyReply(503, ['error' => 'Partner inventory is temporarily unavailable. Please retry.']);
 }
-$manual = [];
-if ($byProject) {
-    $manual = array_column(vmhSupplyRows('smr_projects?select=project_id,status,loi,ir'), null, 'project_id');
-}
-$studies = vmhSupplyStudies($vendor, $byProject, $manual);
 if (isset($parts[1])) {
     if (!isset($studies[$parts[1]])) vmhSupplyReply(404, ['error' => 'No live assignment for this survey.']);
     vmhSupplyReply(200, ['survey' => $studies[$parts[1]]]);
