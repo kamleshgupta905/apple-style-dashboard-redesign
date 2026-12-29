@@ -100,4 +100,18 @@ foreach (['', 'https://res.zamplia.com/', 'https://basecamp.surveysherpa.com/?si
     checkRouting(vmhDestination(array_replace($route, ['url' => $bad]), 'abc', '') === null, 'Unsafe or mismatched destination');
 }
 checkRouting(vmhDestination(array_replace($route, ['status' => 'paused']), 'abc', '') === null, 'Paused study');
+$choices = [
+    'VMH-CURRENT' => ['status'=>'Live', 'cpi'=>10, 'quota_limit'=>2, 'remaining_quota'=>1],
+    'VMH-PRIOR' => ['status'=>'Live', 'cpi'=>9, 'quota_limit'=>2, 'remaining_quota'=>1],
+    'VMH-FULL' => ['status'=>'Live', 'cpi'=>8, 'quota_limit'=>2, 'remaining_quota'=>0],
+    'VMH-HELD' => ['status'=>'Paused', 'cpi'=>7, 'quota_limit'=>2, 'remaining_quota'=>1],
+    'VMH-NEXT' => ['status'=>'Live', 'cpi'=>2, 'quota_limit'=>0, 'remaining_quota'=>0],
+    'VMH-LAST' => ['status'=>'Live', 'cpi'=>1, 'quota_limit'=>2, 'remaining_quota'=>1],
+];
+$seen = ['VMH-CURRENT', 'VMH-PRIOR'];
+checkRouting(vmhPickNext($choices, $seen) === 'VMH-NEXT', 'Skip attempted, paused and full studies');
+$seen[] = 'VMH-NEXT';
+checkRouting(vmhPickNext($choices, $seen) === 'VMH-LAST', 'Route to remaining eligible assignment');
+$seen[] = 'VMH-LAST';
+checkRouting(vmhPickNext($choices, $seen) === null, 'Stop after all assignments are exhausted');
 echo "VMH study routing checks passed.\n";

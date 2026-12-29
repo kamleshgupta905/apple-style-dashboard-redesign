@@ -1,3 +1,4 @@
+import { assignmentCpi } from "../lib/settlement";
 import { deliveredCount } from "../lib/api";
 import { publicStudyId } from "../lib/study";
 import { RecordFields, useRecords, useVendorFilter } from "../components/Compliance";
@@ -77,6 +78,7 @@ interface VRow {
   registered: boolean;
 }
 
+const isFixed = (v: VRow) => ["fixed_cpi", "flat_rate"].includes(v.commission_type || "");
 const DUMMY_CODES = new Set<string>();
 
 export function Vendors() {
@@ -258,7 +260,7 @@ export function Vendors() {
     { key: "completes", header: "Completes", align: "right", sortValue: (v) => v.completes, render: (v) => <span className="font-semibold">{v.completes.toLocaleString()}</span> },
     { key: "conv", header: "Conv.", align: "right", sortValue: (v) => v.conv, render: (v) => <Badge tone={v.conv >= 50 ? "green" : v.conv >= 20 ? "orange" : "gray"}>{v.conv}%</Badge> },
     { key: "payout", header: "Payout", align: "right", sortValue: (v) => v.payout, render: (v) => money(v.payout) },
-    { key: "share", header: "Share", align: "right", render: (v) => `${v.share}%` },
+    { key: "share", header: "Payout model", align: "right", render: (v) => isFixed(v) ? money(num(v.cpi)) + " fixed" : `${v.share}%` },
     {
       key: "actions",
       header: "",
@@ -365,7 +367,7 @@ export function Vendors() {
                 exportCSV(
                   "vendors",
                   ["Code", "Name", "Studies", "Clicks", "Completes", "Conversion %", "Payout", "Share %"],
-                  rows.map((v) => [v.code, v.name, v.studies, v.clicks, v.completes, v.conv, v.payout, v.share]),
+                  rows.map((v) => [v.code, v.name, v.studies, v.clicks, v.completes, v.conv, v.payout, isFixed(v) ? "" : v.share]),
                 )
               }
             >
@@ -571,12 +573,14 @@ function AssignStudyToVendorModal({
 
   const assigned = (p: Project) => guard.assigned(vendor.code, String(p.project_id));
   const selectedStudies = studies.filter((p) => !assigned(p) && selectedProjectIds.includes(String(p.project_id)));
-  const pctNum = Math.max(1, Math.min(100, num(sharePct, 70)));
+  const fixed = isFixed(vendor);
+  const pctNum = Number(sharePct);
+  const payout = (rate: number) => assignmentCpi(rate, pctNum, fixed ? num(vendor.cpi) : undefined);
   const avgClientCpi =
     selectedStudies.length > 0
       ? selectedStudies.reduce((s, p) => s + num(p.cpi), 0) / selectedStudies.length
       : 0;
-  const avgVendorCpi = Number(((avgClientCpi * pctNum) / 100).toFixed(2));
+  const avgVendorCpi = selectedStudies.reduce((sum, study) => sum + payout(num(study.cpi)), 0) / (selectedStudies.length || 1);
   const avgMargin = Number((avgClientCpi - avgVendorCpi).toFixed(2));
 
   const toggleStudy = (pid: string) => {
@@ -595,6 +599,7 @@ function AssignStudyToVendorModal({
   const save = async () => {
     if (busy || !guard.ready) return;
     if (selectedStudies.length === 0) return toast("Select at least one study to assign.", "error");
+    if (!fixed && !(pctNum >= 1 && pctNum <= 100)) return toast("Enter a share between 1 and 100%.", "error");
     if (num(quota) <= 0) return toast("Quota must be greater than zero.", "error");
 
     setBusy(true);
@@ -607,7 +612,7 @@ function AssignStudyToVendorModal({
         const results = await Promise.all(
           chunk.map(async (study) => {
             const pId = String(study.project_id);
-            const vCpi = Number(((num(study.cpi) * pctNum) / 100).toFixed(2));
+            const vCpi = payout(num(study.cpi));
             const res = await guard.create({
               project_id: pId,
               vendor_id: vendor.code,
@@ -737,6 +742,7 @@ function AssignStudyToVendorModal({
         </div>
 
         <div className="grid grid-cols-2 gap-3">
+          {fixed ? <Field label="Fixed CPI"><Input value={money(num(vendor.cpi))} readOnly /></Field> :
           <Field label="Partner share (%)">
             <Input
               type="number"
@@ -745,7 +751,7 @@ function AssignStudyToVendorModal({
               value={sharePct}
               onChange={(e) => setSharePct(e.target.value)}
             />
-          </Field>
+          </Field>}
           <Field label="Quota limit per study">
             <Input
               type="number"
@@ -763,7 +769,7 @@ function AssignStudyToVendorModal({
               <span className="font-semibold text-ink">{money(avgClientCpi)}</span>
             </div>
             <div className="flex justify-between text-ink-3">
-              <span>Vendor CPI ({pctNum}%)</span>
+              <span>Vendor CPI ({fixed ? "fixed" : pctNum + "%"})</span>
               <span className="font-semibold text-accent">{money(avgVendorCpi)}</span>
             </div>
             <div className="flex justify-between text-ink-3 pt-1 border-t border-line">
@@ -883,7 +889,10 @@ function VendorForm({
         contacts: [],
       });
     }
-  }, [state, existingVendors]);
+    // Realtime inventory updates replace existingVendors while the form is open.
+    // Only a newly opened form should initialize a draft.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state]);
 
   const handleNameChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const name = e.target.value;
@@ -911,17 +920,20 @@ function VendorForm({
     const code = (v.code.trim() || getNextVendorCode(existingVendors)).trim();
     if (!code) return toast("Vendor ID is required.", "error");
 
-    const share = num(v.share, 70);
-    const cpiVal = parseFloat(v.cpi) || 0;
-    if (v.commission_type === "revenue_share" && (share <= 0 || share > 100)) {
+    const share = Number(v.share);
+    const cpiVal = Number(v.cpi);
+    if (v.commission_type === "fixed_cpi" && (!v.cpi.trim() || !Number.isFinite(cpiVal) || cpiVal < 0)) {
+      return toast("Enter a valid fixed CPI.", "error");
+    }
+    if (v.commission_type === "revenue_share" && (!Number.isFinite(share) || share < 1 || share > 100)) {
       return toast("Revenue share must be between 1 and 100%.", "error");
     }
 
     setBusy(true);
     try {
       const documents = records.prepare();
-      const result = records.savedId ? null : await api.post("/manage/vendors", {
-        id: state?.vendor?.dbId,
+      const result = await api.post("/manage/vendors", {
+        id: records.savedId || state?.vendor?.dbId,
         vendor_code: code,
         vendor_id: code,
         name: v.name.trim(),
@@ -945,15 +957,20 @@ function VendorForm({
         blocked_clients: v.blocked_clients,
         contacts: v.contacts,
       });
-      if (!records.savedId && !state?.vendor) {
+      let message = state?.vendor ? "Vendor panel updated" : "Vendor panel added (" + code + ")";
+      let apiError = false;
+      if (!state?.vendor && v.status === "Active") {
         try {
-          await api.post("/partner/credential", { code, action: "provision" });
-        } catch (err) {
-          console.warn("Access key auto-provision skipped:", err);
+          const setup = await api.post<{ connected: boolean }>("/partner/credential", { code, action: "provision" });
+          if (!setup.connected) throw new Error("Could not confirm API access.");
+          message = "Vendor " + code + " added. API access confirmed.";
+        } catch (err: any) {
+          apiError = true;
+          message = "Vendor " + code + " saved. API setup failed. Open Integrate to retry. " + (err.message || "");
         }
       }
       await records.save(documents, result?.data?.id);
-      toast(state?.vendor ? "Vendor panel updated" : `Vendor panel added (${code})`);
+      toast(message, apiError ? "error" : "success");
       onSaved();
     } catch (e: any) {
       toast(e.message, "error");

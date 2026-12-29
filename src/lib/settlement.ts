@@ -2,6 +2,12 @@
 // smr_leads.cpi (which may contain a database default) are not invoices.
 type Row = Record<string, any>;
 const key = (value: unknown) => String(value ?? "").trim().toLowerCase();
+// Round each new assignment once, to cents. Existing assignments keep their agreed CPI.
+export function assignmentCpi(clientCpi: number, sharePct: number, fixedCpi?: number) {
+  const cents = fixedCpi == null ? clientCpi * sharePct : fixedCpi * 100;
+  return Math.round(cents + 1e-8) / 100;
+}
+
 export const isCompleteSt = (status?: string) => ["complete", "completed", "10"].includes(key(status));
 export const isTestUid = (uid: string) => /^(test|verify|sandbox|(?:demo|qa|simulate|preview)(?:$|[\W_\d]))|[\W_](test|verify|sandbox)(?:$|[\W_\d])/i.test(uid.trim());
 export const invalidUid = (uid: string) => !uid.trim() || /^(?:\[.*\]|\{.*\}|%5b.*%5d|%+[^%]+%+|unknown|null|undefined|resp-online)$/i.test(uid.trim());

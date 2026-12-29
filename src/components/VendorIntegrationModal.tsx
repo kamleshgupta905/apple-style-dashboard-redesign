@@ -21,6 +21,9 @@ export function VendorIntegrationModal({
   const [rotatingKey, setRotatingKey] = useState(false);
   const [copiedSpec, setCopiedSpec] = useState(false);
   const [copying, setCopying] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [retrySetup, setRetrySetup] = useState(false);
+  const [connection, setConnection] = useState<{ code: string; message: string } | null>(null);
 
   // Callbacks state
   const [cbComplete, setCbComplete] = useState("");
@@ -33,6 +36,8 @@ export function VendorIntegrationModal({
 
   useEffect(() => {
     let active = true;
+    setConnection(null);
+    setRetrySetup(false);
     if (!vCode) return;
 
     supabase
@@ -107,6 +112,24 @@ export function VendorIntegrationModal({
     }
   };
 
+  const checkApi = async (retry = false) => {
+    setChecking(true);
+    setConnection(null);
+    try {
+      const result = await api.post<{ connected: boolean; total: number }>("/partner/credential", { code: vCode, action: retry ? "provision" : "check" });
+      if (!result.connected) throw new Error("Could not confirm API access.");
+      setRetrySetup(false);
+      setConnection({ code: vCode, message: result.total
+        ? "API connected. Live studies available: " + result.total
+        : "API connected. No live studies are assigned right now." });
+    } catch (err: any) {
+      setRetrySetup(true);
+      setConnection({ code: vCode, message: err.message || "Could not confirm API access. Please retry." });
+    } finally {
+      setChecking(false);
+    }
+  };
+
   const rotateAccessKey = async () => {
     const ok = await confirm({
       title: "Regenerate Partner Access Key?",
@@ -119,6 +142,7 @@ export function VendorIntegrationModal({
     setRotatingKey(true);
     try {
       await api.post("/partner/credential", { code: vCode, action: "rotate" });
+      setConnection(null);
       toast(`New 32-char Access Key issued for ${vName}`);
     } catch (e: any) {
       toast(e?.message || "Failed to regenerate access key", "error");
@@ -341,10 +365,11 @@ export function VendorIntegrationModal({
               </div>
               <div className="flex items-center gap-2">
                 <span className="flex-1 text-xs text-ink-2">The key is included only when you copy the full partner spec.</span>
+                <Button size="sm" variant="secondary" loading={checking} disabled={rotatingKey} onClick={() => checkApi(retrySetup)}>{retrySetup ? "Retry setup" : "Check API"}</Button>
                 <Button
                   size="sm"
                   variant="secondary"
-                  loading={rotatingKey} disabled={copying}
+                  loading={rotatingKey} disabled={copying || checking}
                   icon={<RefreshCw size={13} />}
                   onClick={rotateAccessKey}
                   title="Issue a fresh random 32-char key"
@@ -352,6 +377,7 @@ export function VendorIntegrationModal({
                   Regenerate
                 </Button>
               </div>
+              {connection && connection.code === vCode && <p role="status" className="mt-2 text-xs text-ink-2">{connection.message}</p>}
             </div>
 
             <div className="rounded-2xl border border-line bg-surface p-4 space-y-3">

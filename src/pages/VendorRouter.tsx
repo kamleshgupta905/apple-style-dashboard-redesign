@@ -1,4 +1,4 @@
-import { publicStudyId, studyTitle } from "../lib/study";
+import { studyTitle } from "../lib/study";
 import { useEffect, useState, useMemo } from "react";
 import { Loader2, AlertCircle, ArrowRight, ShieldCheck, CheckCircle2, Layers } from "lucide-react";
 import { supabase } from "../lib/supabase";
@@ -6,7 +6,7 @@ import { findNextAvailableStudy } from "../lib/waterfall";
 import { isAccessKey32, resolveVendorByAccessKey } from "../lib/partnerKey";
 
 export function VendorRouter() {
-  const [status, setStatus] = useState<"loading" | "routing" | "no_studies" | "invalid_vendor">("loading");
+  const [status, setStatus] = useState<"loading" | "routing" | "no_studies" | "invalid_vendor" | "offline">("loading");
   const [vendorName, setVendorName] = useState<string>("");
   const [resolvedVid, setResolvedVid] = useState<string>("");
   const [matchedStudy, setMatchedStudy] = useState<{ id: string; name: string } | null>(null);
@@ -27,9 +27,9 @@ export function VendorRouter() {
     params.get("v") ||
     "";
   const rawUid = params.get("uid") || params.get("rid") || params.get("respondent_id") || params.get("user_id") || params.get("subid") || params.get("id") || "";
-  const uid = rawUid && !rawUid.includes("[") && !rawUid.includes("{")
+  const uid = useMemo(() => rawUid && !rawUid.includes("[") && !rawUid.includes("{")
     ? rawUid
-    : `RESP_${Math.random().toString(36).slice(2, 9).toUpperCase()}`;
+    : `RESP_${Math.random().toString(36).slice(2, 9).toUpperCase()}`, [rawUid]);
 
   useEffect(() => {
     const prevTitle = document.title;
@@ -45,6 +45,8 @@ export function VendorRouter() {
       return;
     }
 
+    let active = true;
+    let timer: number | undefined;
     const routeTraffic = async () => {
       try {
         // 1. Resolve Partner Access Key or Vendor Code
@@ -73,28 +75,29 @@ export function VendorRouter() {
         setVendorName(canonicalName || canonicalVid);
 
         // 2. Find Best Available Live Study via Smart Waterfall (Auto-Pause checks included)
-        const candidate = await findNextAvailableStudy("", canonicalVid, uid);
-        if (!candidate) {
+        const ref = await findNextAvailableStudy("", canonicalVid, uid);
+        if (!active) return;
+        if (!ref) {
           setStatus("no_studies");
           return;
         }
 
-        const ref = await publicStudyId(candidate.project_id);
         setMatchedStudy({ id: ref, name: studyTitle });
         setStatus("routing");
 
         // Smooth transition to prescreener after brief delay
-        setTimeout(() => {
+        timer = window.setTimeout(() => {
           window.location.hash = `#/prescreener?vid=${encodeURIComponent(canonicalVid)}&pid=${encodeURIComponent(ref)}&uid=${encodeURIComponent(uid)}`;
         }, 600);
 
       } catch (e) {
         console.warn("Routing check error:", e);
-        setStatus("no_studies");
+        if (active) setStatus("offline");
       }
     };
 
-    routeTraffic();
+    void routeTraffic();
+    return () => { active = false; window.clearTimeout(timer); };
   }, [vidOrKey, uid]);
 
   return (
@@ -155,6 +158,12 @@ export function VendorRouter() {
           </div>
         )}
 
+        {status === "offline" && (
+          <div role="alert" className="py-6">
+            <p>We couldn’t check for surveys. Please try again.</p>
+            <button className="mt-4 rounded-xl bg-slate-900 px-6 py-3 text-white" onClick={() => window.location.reload()}>Try again</button>
+          </div>
+        )}
         {/* State 2: No Studies Assigned Yet */}
         {status === "no_studies" && (
           <div className="py-6 flex flex-col items-center">

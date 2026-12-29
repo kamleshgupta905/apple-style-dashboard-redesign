@@ -1383,15 +1383,18 @@ export const api = {
           vendorCode = `VND${String(maxSeq + 1).padStart(3, "0")}`;
         }
 
+        const fixed = ["fixed_cpi", "flat_rate"].includes(v.commission_type);
+        const share = fixed ? 0 : Number(v.cpi_percentage ?? v.rev_share ?? v.share);
+        if (!fixed && !(share >= 1 && share <= 100)) throw new ApiError("Enter a valid revenue share.", 400);
         const payload: any = {
           vendor_code: vendorCode,
           vendor_name: v.vendor_name || v.name || vendorCode,
           email: v.email || null,
           phone: v.phone || null,
-          cpi_percentage: Number(v.cpi_percentage || v.rev_share || v.share) || 70,
-          rev_share: Number(v.cpi_percentage || v.rev_share || v.share) || 70,
+          cpi_percentage: share,
+          rev_share: share,
           commission_type: v.commission_type || "revenue_share",
-          cpi: Number(v.cpi) || 0,
+          cpi: fixed ? Number(v.cpi) || 0 : 0,
           callback_complete: v.callback_complete || v.redirect_complete || null,
           callback_terminate: v.callback_terminate || v.redirect_terminate || null,
           callback_overquota: v.callback_overquota || v.redirect_overquota || null,
@@ -1424,15 +1427,7 @@ export const api = {
             .maybeSingle();
 
           if (existing) {
-            const { data, error } = await supabase
-              .from("smr_vendors")
-              .update(payload)
-              .eq("id", existing.id)
-              .select()
-              .single();
-            if (error) throw error;
-            emitRealtimeEvent("smr_vendors", { eventType: "UPDATE", new: data });
-            return { success: true, data } as unknown as T;
+            throw new ApiError("Vendor ID already exists. Edit the existing vendor or choose another ID.", 409);
           } else {
             payload.created_at = new Date().toISOString();
             const { data, error } = await supabase

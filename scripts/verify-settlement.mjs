@@ -6,9 +6,14 @@ const file = readFileSync(new URL("../src/lib/settlement.ts", import.meta.url), 
 const js = ts.transpileModule(file, { compilerOptions: {
   module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022,
 } }).outputText;
-const { classifyOutcomes, settlement, voucherOwner, canSettle } =
+const { assignmentCpi, classifyOutcomes, settlement, voucherOwner, canSettle } =
   await import("data:text/javascript;base64," + Buffer.from(js).toString("base64"));
 
+assert.equal(assignmentCpi(5, 40), 2);
+assert.equal(assignmentCpi(4.75, 40), 1.90);
+assert.equal(assignmentCpi(5, 0, 1.50), 1.50);
+assert.equal(assignmentCpi(5, 70, 0), 0);
+assert.equal(assignmentCpi(2.01, 50), 1.01);
 const lead = { id: 1, uid: "abc-100", status: "10", vendor_code: "V1", project_id: "A",
   vmh_id: "VMH-S1", created_at: "2026-12-02T00:00:00Z", study_cpi: "4.75", cpi: 1 };
 const assignment = { project_id: "A", vendor_id: "v1", vmh_id: "VMH-S1", vendor_cpi: "1.25",

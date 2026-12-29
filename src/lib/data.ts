@@ -55,6 +55,7 @@ export interface VendorOption {
   code: string;
   name: string;
   sharePct: number;
+  fixedCpi?: number;
 }
 
 /** Vendors are spread over several tables — merge them all into a single picker list. */
@@ -76,6 +77,7 @@ export async function fetchVendorOptions(): Promise<VendorOption[]> {
             code,
             name: v.vendor_name || v.name || code,
             sharePct: rawShare > 0 ? rawShare : 70,
+            fixedCpi: ["fixed_cpi", "flat_rate"].includes(v.commission_type) ? num(v.cpi) : undefined,
           });
         }
       });
@@ -104,7 +106,7 @@ export async function fetchVendorOptions(): Promise<VendorOption[]> {
     const code = v.vendor_code || v.vendor_id;
     if (code) {
       const rawShare = num(v.cpi_percentage ?? v.rev_share, 70);
-      map.set(code, { code, name: v.name || v.vendor_name || code, sharePct: rawShare > 0 ? rawShare : 70 });
+      map.set(code, { code, name: v.name || v.vendor_name || code, sharePct: rawShare > 0 ? rawShare : 70, fixedCpi: ["fixed_cpi", "flat_rate"].includes(v.commission_type) ? num(v.cpi) : undefined });
     }
   });
   (uni?.data?.vendors || []).forEach((v) => {

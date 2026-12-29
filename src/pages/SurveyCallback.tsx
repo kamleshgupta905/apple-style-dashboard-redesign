@@ -1,5 +1,5 @@
-import { assignedProjectId, marketRef, publicStudyId } from "../lib/study";
-import { isTestUid } from "../lib/settlement";
+import { assignedProjectId, marketRef, publicStudyId, studyLink } from "../lib/study";
+import { invalidUid, isTestUid } from "../lib/settlement";
 import { useState, useMemo, useEffect, useRef } from "react";
 import {
   CheckCircle2,
@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { supabase } from "../lib/supabase";
 import {
+  findNextAvailableStudy,
   recordStudyComplete,
   recordStudyDisqualify,
   checkSpeederOnComplete,
@@ -37,6 +38,7 @@ export function SurveyCallback() {
 
   // Determine status code: 10 = Complete, 20 = Terminate, 30 = Overquota, 40 = Security
   let initialStatus = params.get("status") || "";
+  if (["2", "terminate", "terminates"].includes(initialStatus.toLowerCase())) initialStatus = "20";
   if (!initialStatus) {
     if (hashRoute === "complete") initialStatus = "10";
     else if (hashRoute === "terminate") initialStatus = "20";
@@ -106,14 +108,15 @@ export function SurveyCallback() {
         } catch {}
       }
 
-      if (!resolvedVid && uid && uid !== "RESP-ONLINE") {
+      if ((!resolvedVid || resolvedPid === "SMR-STUDY-LIVE") && !invalidUid(uid)) {
         try {
           let lead: any = null;
-          const byUid = await supabase
+          const lookup = supabase
             .from("smr_leads")
             .select("*")
-            .eq("uid", uid)
-            .order("id", { ascending: false })
+            .eq("uid", uid);
+          if (resolvedVid) lookup.eq("vendor_code", resolvedVid);
+          const byUid = await lookup.order("id", { ascending: false })
             .limit(1)
             .maybeSingle();
 
@@ -132,7 +135,7 @@ export function SurveyCallback() {
             }
           }
 
-          if (lead) {
+          if (lead && (!resolvedVid || resolvedVid === (lead.vendor_code || lead.vendor_id || lead.vendor))) {
             resolvedVid = lead.vendor_code || lead.vendor_id || lead.vendor || "";
             if (!resolvedPid || resolvedPid === "SMR-STUDY-LIVE") {
               resolvedPid = lead.project_id || "";
@@ -235,19 +238,29 @@ export function SurveyCallback() {
         setVerifying(false);
         setIsRouting(false);
         setCountdown(null);
+        setNoMoreSurveys(true);
         return;
       }
       if (outcomeIsComplete) {
         const trackedPid = marketRef(publicId) ? publicId : await assignedProjectId(resolvedPid);
         await recordStudyComplete(trackedPid, resolvedVid, uid);
       } else {
-        await recordStudyDisqualify(
-          resolvedPid,
+        const recorded = await recordStudyDisqualify(
+          marketRef(publicId) ? publicId : resolvedPid,
           resolvedVid,
           uid,
           outcomeIsTerm ? "20" : outcomeIsOverquota ? "30" : "40",
           resolvedReason,
         );
+        if (outcomeIsTerm && recorded && resolvedVid && resolvedPid !== "SMR-STUDY-LIVE") {
+          const next = await findNextAvailableStudy(publicId, resolvedVid, uid).catch(() => null);
+          if (next) {
+            const entry = new URL(studyLink(window.location.origin, resolvedVid, next));
+            entry.searchParams.set("uid", uid);
+            window.location.replace(entry.href);
+            return;
+          }
+        }
       }
 
       setVerifying(false);
@@ -383,7 +396,7 @@ export function SurveyCallback() {
           </div>
 
           <h2 className="text-xl font-bold text-slate-900 tracking-tight mb-2">
-            Returning to your panel
+            {isTerm && isRouting ? "Checking for another survey" : "Returning to your panel"}
           </h2>
           <p className="text-sm text-slate-500 max-w-sm mb-6 leading-relaxed">
             Thank you for your time.

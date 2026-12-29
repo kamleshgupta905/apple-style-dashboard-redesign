@@ -1,3 +1,4 @@
+import { assignmentCpi } from "../lib/settlement";
 import { publicStudyId, studyTitle } from "../lib/study";
 import { useEffect, useMemo, useState } from "react";
 import { Check, CheckCircle2, Copy, Link2, Plus, Search, Trash2, X } from "lucide-react";
@@ -40,7 +41,7 @@ export function AssignModal({
   const [search, setSearch] = useState("");
   const [custom, setCustom] = useState("");
   const [showCustom, setShowCustom] = useState(false);
-  const [pct, setPct] = useState<string>("70");
+  const [pct, setPct] = useState<string>("");
   const [quota, setQuota] = useState<string>("100");
   const [busy, setBusy] = useState(false);
   const [links, setLinks] = useState<GeneratedLink[] | null>(null);
@@ -48,6 +49,7 @@ export function AssignModal({
   useEffect(() => {
     if (!open) return;
     setLinks(null);
+    setPct("");
     setSearch("");
     setCustom("");
     setShowCustom(false);
@@ -57,11 +59,8 @@ export function AssignModal({
       setVendors(v);
       if (presetVendor) {
         setSelectedVendors([presetVendor]);
-        const found = v.find((x) => x.code === presetVendor);
-        if (found?.sharePct) setPct(String(found.sharePct));
       } else if (v.length > 0) {
         setSelectedVendors([v[0].code]);
-        if (v[0].sharePct) setPct(String(v[0].sharePct));
       } else {
         setSelectedVendors([]);
         setShowCustom(true);
@@ -70,7 +69,12 @@ export function AssignModal({
   }, [open, presetVendor]);
 
   const single = surveys.length === 1 ? surveys[0] : null;
-  const numPct = Math.max(1, Math.min(100, Number(pct) || 70));
+  const selected = selectedVendors.map(code => vendors?.find(v => v.code === code));
+  const pctValues = [...new Set(selected.filter(v => v?.fixedCpi == null).map(v => v?.sharePct ?? 70))];
+  const payout = (rate: number, vendor?: VendorOption) =>
+    assignmentCpi(rate, pct === "" ? vendor?.sharePct ?? 70 : Number(pct), vendor?.fixedCpi);
+  const preview = single ? [...new Set(selected.map(v => payout(single.cpi, v)))] : [];
+
   const numQuota = Math.max(1, Number(quota) || 100);
 
   const filteredVendors = useMemo(() => {
@@ -87,23 +91,27 @@ export function AssignModal({
   const newCount = guard.ready ? selectedVendors.length * surveys.length - skipped : 0;
 
   const toggleVendor = (code: string) => {
+    setPct("");
     setSelectedVendors((prev) =>
       prev.includes(code) ? prev.filter((c) => c !== code) : [...prev, code],
     );
   };
 
   const selectAll = () => {
+    setPct("");
     if (!vendors) return;
     setSelectedVendors(vendors.map((v) => v.code));
   };
 
   const clearAll = () => {
+    setPct("");
     setSelectedVendors([]);
   };
 
   const addCustomVendor = () => {
     const trimmed = custom.trim().toUpperCase();
     if (!trimmed) return;
+    setPct("");
     if (!selectedVendors.some(code => code.trim().toUpperCase() === trimmed)) {
       setSelectedVendors((prev) => [...prev, trimmed]);
     }
@@ -112,6 +120,7 @@ export function AssignModal({
   };
 
   const removeVendor = (code: string) => {
+    setPct("");
     setSelectedVendors((prev) => prev.filter((c) => c !== code));
   };
 
@@ -128,6 +137,9 @@ export function AssignModal({
     if (finalVendors.length === 0) {
       return toast("Please select at least one supply partner.", "error");
     }
+    if (pctValues.length && pct !== "" && !(Number(pct) >= 1 && Number(pct) <= 100)) {
+      return toast("Enter a share between 1 and 100%.", "error");
+    }
     if (numQuota <= 0) {
       return toast("Quota must be greater than zero.", "error");
     }
@@ -140,8 +152,7 @@ export function AssignModal({
           if (guard.assigned(vCode, s.id, s.publicId)) continue;
           const vObj = vendors?.find((x) => x.code === vCode);
           const vName = vObj?.name || vCode;
-          const share = vObj?.sharePct || numPct;
-          const vendorCpi = Number(((s.cpi * share) / 100).toFixed(2));
+          const vendorCpi = payout(s.cpi, vObj);
 
           tasks.push(async () => {
             const ref = s.publicId || await publicStudyId(s.id);
@@ -382,7 +393,7 @@ export function AssignModal({
                         <p className="font-mono text-[11px] text-ink-3">{v.code}</p>
                       </div>
                       {existing > 0 && <Badge tone="orange">Already Assigned{single ? "" : ` (${existing})`}</Badge>}
-                      <Badge tone="gray">{v.sharePct}% share</Badge>
+                      <Badge tone="gray">{v.fixedCpi == null ? v.sharePct + "% share" : money(v.fixedCpi) + " fixed"}</Badge>
                     </div>
                   );
                 })
@@ -446,22 +457,13 @@ export function AssignModal({
 
           {/* Allocation Terms */}
           <div className="grid grid-cols-2 gap-3 pt-2 border-t border-line/60">
-            <Field label="Vendor share (%)" hint="Percent of client CPI paid out">
-              <Input
-                type="number"
-                min={1}
-                max={100}
-                value={pct}
-                onFocus={(e) => e.target.select()}
-                onChange={(e) => setPct(e.target.value)}
-                onBlur={() => {
-                  const n = Number(pct);
-                  if (pct === "" || isNaN(n) || n <= 0) setPct("70");
-                  else if (n > 100) setPct("100");
-                  else setPct(String(n));
-                }}
-              />
-            </Field>
+            {pctValues.length ? (
+              <Field label="Vendor share (%)" hint="Leave blank to use each vendor’s saved share.">
+                <Input type="number" min={1} max={100} value={pct}
+                  placeholder={pctValues.length === 1 ? String(pctValues[0]) : "Saved shares"}
+                  onChange={(e) => setPct(e.target.value)} />
+              </Field>
+            ) : <Field label="Fixed CPI"><Input readOnly value={selected.length === 1 ? money(selected[0]?.fixedCpi ?? 0) : "Saved rates"} /></Field>}
             <Field label={single ? "Quota (completes)" : "Quota per survey"}>
               <Input
                 type="number"
@@ -487,13 +489,13 @@ export function AssignModal({
               <div>
                 <p className="text-[11px] font-semibold uppercase text-ink-3">Vendor CPI</p>
                 <p className="text-[17px] font-semibold tabular">
-                  {money((single.cpi * numPct) / 100)}
+                  {preview.length === 1 ? money(preview[0]) : "Per vendor"}
                 </p>
               </div>
               <div>
                 <p className="text-[11px] font-semibold uppercase text-ink-3">Margin</p>
                 <p className="text-[17px] font-semibold text-green tabular">
-                  {money((single.cpi * (100 - numPct)) / 100)}
+                  {preview.length === 1 ? money(single.cpi - preview[0]) : "Per vendor"}
                 </p>
               </div>
             </div>

@@ -5,13 +5,6 @@ import { api } from "./api";
 import { emitRealtimeEvent } from "./useRealtime";
 import { num } from "./utils";
 
-export interface NextStudyCandidate {
-  project_id: string;
-  project_name: string;
-  live_url: string | null;
-  cpi: number;
-}
-
 export interface SecurityPolicyConfig {
   preScreenEnabled: boolean;
   excludeDuplicates: boolean;
@@ -706,7 +699,7 @@ export async function recordStudyDisqualify(
   uid: string,
   status: "20" | "30" | "40",
   reason?: string,
-): Promise<void> {
+): Promise<boolean> {
   markStudyAttempted(uid, pid);
 
   const statusName = status === "20" ? "Terminate" : status === "30" ? "Overquota" : "Security";
@@ -716,10 +709,10 @@ export async function recordStudyDisqualify(
     const isPlaceholder =
       !uidLow ||
       ["[identifier]", "[uid]", "[rid]", "[respondent_id]", "resp-online", "unknown"].includes(uidLow);
-    if (isPlaceholder) return;
+    if (isPlaceholder || invalidUid(uid)) return false;
 
     const now = new Date().toISOString();
-    const { data: existingLead } = await supabase
+    const { data: existingLead, error: lookupError } = await supabase
       .from("smr_leads")
       .select("id,status")
       .eq("vendor_code", vid || "Direct")
@@ -729,17 +722,18 @@ export async function recordStudyDisqualify(
       .limit(1)
       .maybeSingle();
 
-    if (isCompleteSt(existingLead?.status)) return;
+    if (lookupError || isCompleteSt(existingLead?.status)) return false;
     if (existingLead) {
-      await supabase
+      const { error } = await supabase
         .from("smr_leads")
         .update({
           status: statusName,
           reason: reason || null,
         })
         .eq("id", existingLead.id).eq("status", existingLead.status);
+      if (error) return false;
     } else {
-      await supabase.from("smr_leads").insert([
+      const { error } = await supabase.from("smr_leads").insert([
         {
           project_id: pid,
           project_name: pid,
@@ -753,9 +747,10 @@ export async function recordStudyDisqualify(
           created_at: now,
         },
       ]);
+      if (error) return false;
     }
     emitRealtimeEvent("smr_leads", { eventType: "UPDATE" });
-  } catch {}
+  } catch { return false; }
 
   // Also log security flags if status 40
   if (status === "40") {
@@ -774,130 +769,16 @@ export async function recordStudyDisqualify(
       ]);
     } catch {}
   }
+  return true;
 }
 
-/**
- * Smart Waterfall Rerouter:
- * Searches for the next available, live, non-auto-paused study that this respondent
- * has not yet attempted. Prioritizes active vendor allotments by highest CPI first,
- * then falls back to any live SMR study.
- */
-export async function findNextAvailableStudy(
-  currentPid: string,
-  vid: string,
-  uid: string,
-): Promise<NextStudyCandidate | null> {
-  try {
-    const attempted = getAttemptedStudies(uid);
-    if (currentPid && !attempted.includes(String(currentPid))) {
-      attempted.push(String(currentPid));
-    }
-
-    const [allotsRes, projectsRes] = await Promise.all([
-      api.get<{ data: any[] }>("/vendor/allotments").catch(() => ({ data: [] })),
-      api.get<{ data: any[] }>("/manage/projects").catch(() => ({ data: [] })),
-    ]);
-
-    const allAllotments = allotsRes.data || [];
-    const allProjects = projectsRes.data || [];
-    const projMap = new Map<string, any>();
-    allProjects.forEach((p: any) => {
-      if (p.project_id) projMap.set(String(p.project_id).toLowerCase().trim(), p);
-    });
-
-    // 1. If vid is provided, check vendor's active allotments first (across Supabase + Gateway)
-    if (vid) {
-      const vidLower = vid.toLowerCase().trim();
-      const allotments = allAllotments.filter((a: any) => {
-        const avid = String(a.vendor_id || "").toLowerCase().trim();
-        const avname = String(a.vendor_name || "").toLowerCase().trim();
-        return avid === vidLower || avname === vidLower;
-      });
-
-      const activeAllots = allotments.filter(
-        (a: any) => !a.status || ["active", "live"].includes(String(a.status).toLowerCase()),
-      );
-
-      if (activeAllots.length > 0) {
-        // Filter out completed quotas and attempted projects
-        const availableAllots = activeAllots.filter((a: any) => {
-          if (attempted.includes(String(a.project_id))) return false;
-          const limit = num(a.quota_limit, 0);
-          const comp = num(a.complete_count, 0);
-          return limit <= 0 || comp < limit;
-        });
-
-        const candidates: NextStudyCandidate[] = [];
-
-        for (const a of availableAllots) {
-          const pidStr = String(a.project_id);
-          const p = projMap.get(pidStr.toLowerCase().trim());
-          if (p) {
-            const st = String(p.status || "Live").toLowerCase();
-            if (!["live", "active", ""].includes(st)) continue;
-            const th = num(p.auto_pause_clicks, 50);
-            const clicks = num(p.total_clicks, 0);
-            const comp = num(p.total_completes, 0);
-            if (th > 0 && clicks >= th && comp === 0) {
-              supabase.from("smr_projects").update({ status: "Pause" }).eq("project_id", p.project_id).then();
-              continue;
-            }
-            candidates.push({
-              project_id: pidStr,
-              project_name: String(p.project_name || pidStr),
-              live_url: p.live_url || p.liveUrl || null,
-              cpi: num(p.cpi, num(a.vendor_cpi, 0)),
-            });
-          } else {
-            // Directly allotted Marketplace / Gateway study
-            candidates.push({
-              project_id: pidStr,
-              project_name: `Study #${pidStr}`,
-              live_url: null,
-              cpi: num(a.vendor_cpi, 0),
-            });
-          }
-        }
-
-        if (candidates.length > 0) {
-          candidates.sort((a, b) => num(b.cpi, 0) - num(a.cpi, 0));
-          return candidates[0];
-        }
-      }
-    }
-
-    if (vid && allAllotments.some(a => String(a.vendor_id).toLowerCase() === vid.toLowerCase())) return null;
-
-    // 2. Global Fallback: Check all live studies across Supabase + Gateway that have not been attempted
-    const fallbackCandidates = allProjects.filter((p: any) => {
-      const pidStr = String(p.project_id || "");
-      if (!pidStr || attempted.includes(pidStr)) return false;
-      const st = String(p.status || "").toLowerCase();
-      if (!["live", "active"].includes(st)) return false;
-      const th = num(p.auto_pause_clicks, 50);
-      const clicks = num(p.total_clicks, 0);
-      const comp = num(p.total_completes, 0);
-      if (th > 0 && clicks >= th && comp === 0) {
-        supabase.from("smr_projects").update({ status: "Pause" }).eq("project_id", p.project_id).then();
-        return false;
-      }
-      return true;
-    });
-
-    if (fallbackCandidates.length > 0) {
-      fallbackCandidates.sort((a: any, b: any) => num(b.cpi, 0) - num(a.cpi, 0));
-      const best = fallbackCandidates[0];
-      return {
-        project_id: String(best.project_id),
-        project_name: String(best.project_name || best.project_id),
-        live_url: best.live_url || best.liveUrl || null,
-        cpi: num(best.cpi, 0),
-      };
-    }
-
-    return null;
-  } catch (err) {
-    console.warn("Waterfall findNextAvailableStudy lookup error:", err);
-    return null;
-  }
+// The gateway uses the same vendor-specific inventory and quota checks as the supply API.
+export async function findNextAvailableStudy(currentPid: string, vid: string, uid: string) {
+  if (!vid || invalidUid(uid)) return null;
+  const attempted = [...new Set([currentPid, ...getAttemptedStudies(uid)].filter(Boolean))];
+  const result = await api.post<{ next: string | null }>("/survey/next", { vendor: vid, uid, attempted });
+  if (result.next === null) return null;
+  if (!result.next || !/^VMH[A-Z0-9_-]+$/i.test(result.next)) throw new Error("Invalid survey reference.");
+  if (attempted.includes(result.next)) return null;
+  return result.next;
 }
