@@ -72,9 +72,9 @@ export const auth = {
     localStorage.setItem(TOKEN_KEY, token);
     localStorage.setItem(USER_KEY, JSON.stringify(user));
   },
-  clear: () => {
+  clear: (endSession = true) => {
     const current = auth.user();
-    if (current && window.location.hostname === "api.vmhgroupsmr.com") {
+    if (endSession && current && window.location.hostname === "api.vmhgroupsmr.com") {
       void fetch("/api/index.php?route=compliance&logout=1", {
         method: "POST", keepalive: true,
         headers: { "X-SMR-Auth": auth.token(), "X-SMR-User": String(current.gatewayId ?? current.id) },
@@ -95,7 +95,7 @@ export class ApiError extends Error {
 
 type Params = Record<string, string | number | boolean | undefined | null>;
 
-async function request<T = any>(method: string, path: string, opts: { params?: Params; body?: unknown } = {}): Promise<T> {
+async function request<T = any>(method: string, path: string, opts: { params?: Params; body?: unknown; token?: string } = {}): Promise<T> {
   const isSameHost = typeof window !== "undefined" && window.location.hostname === "api.vmhgroupsmr.com";
   const hasOrigin = typeof window !== "undefined" && /^https?:/.test(window.location.origin);
   const baseCandidates = isSameHost
@@ -104,7 +104,7 @@ async function request<T = any>(method: string, path: string, opts: { params?: P
     ? [`${window.location.origin}/gw-api`, BASE]
     : [BASE];
 
-  const token = auth.token();
+  const token = opts.token ?? auth.token();
   const headers: Record<string, string> = {};
   if (opts.body !== undefined) headers["Content-Type"] = "application/json";
   if (token) {
@@ -127,6 +127,7 @@ async function request<T = any>(method: string, path: string, opts: { params?: P
       res = await fetch(url.toString(), {
         method,
         cache: "no-store",
+        credentials: "same-origin",
         headers,
         body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
       });
@@ -150,9 +151,14 @@ async function request<T = any>(method: string, path: string, opts: { params?: P
     }
 
     if (!res.ok || json?.success === false) {
+      if (path === "/auth/session") throw new ApiError("Could not verify your staff session.", res.status);
       if (res.status === 409 && path === "/vendor/allot") throw new ApiError("Already Assigned", 409);
       lastError = new ApiError(json?.message || json?.error || `Request failed (HTTP ${res.status})`, res.status);
       continue;
+    }
+    if (path === "/zamplia" && json?.supplier_view && auth.user() && !vendorSession()) {
+      window.dispatchEvent(new Event("smr:check-session"));
+      throw new ApiError("Private survey data is temporarily unavailable. Retrying…", 503);
     }
     return json as T;
   }
@@ -160,33 +166,50 @@ async function request<T = any>(method: string, path: string, opts: { params?: P
   throw lastError || new ApiError("Gateway unreachable.");
 }
 
-export async function login(username: string, password: string) {
-  // 1. Authenticate against live api.vmhgroupsmr.com Gateway first
+// Only the gateway can confirm the HttpOnly cookie. A cached profile is not proof of access.
+export async function staffSession(user: AuthUser, token = auth.token()) {
   try {
-    const res = await request<{ success?: boolean; token?: string; user?: AuthUser; message?: string }>(
-      "POST",
-      "/auth/login",
-      { body: { username: username.trim(), password } }
-    );
-    if (res && res.token && res.user) {
-      res.user.gatewayId = res.user.id;
-      auth.save(res.token, res.user);
-      return res.user;
+    const result = await request<{ userId: number; username?: string; expiresIn: number }>("GET", "/auth/session", { token });
+    if (!result.userId || !Number.isFinite(result.expiresIn)) throw new ApiError("Invalid session response.", 503);
+    if (Number(result.userId) !== Number(user.gatewayId ?? user.id) ||
+        (result.username && result.username.toLowerCase() !== user.username.toLowerCase())) return 0;
+    return Math.max(0, result.expiresIn);
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) return 0;
+    throw error;
+  }
+}
+
+export async function login(username: string, password: string) {
+  let response: { token?: string; user?: AuthUser } | undefined;
+  let unavailable = false;
+  try {
+    response = await request("POST", "/auth/login", { body: { username: username.trim(), password } });
+  } catch (error) {
+    unavailable = !(error instanceof ApiError && [200, 400, 401, 403].includes(error.status));
+  }
+  if (response?.token && response.user) {
+    const user = response.user;
+    user.gatewayId = user.id;
+    if (!isVendorAccount(user)) {
+      const lifetime = await staffSession(user, response.token);
+      if (!lifetime) throw new ApiError("Could not start a staff session. Allow cookies for this site and try again.", 503);
     }
-  } catch (netErr) {
-    console.warn("api.vmhgroupsmr.com auth fallback:", netErr);
+    auth.save(response.token, user);
+    return user;
   }
 
-  // 2. Authenticate against Supabase SQL database (smr_users)
+  // Secondary staff accounts are verified by the gateway. Only vendor accounts use this fallback.
   try {
     const { data: user, error } = await supabase
       .from("smr_users")
       .select("*")
       .ilike("username", username.trim())
+      .or("role_id.in.(3,8),role_name.ilike.vendor,role_name.ilike.supplier")
       .eq("password", password)
       .maybeSingle();
 
-    if (user && !error) {
+    if (user && !error && isVendorAccount(user)) {
       const authUser: AuthUser = {
         id: user.id,
         name: user.name,
@@ -209,6 +232,7 @@ export async function login(username: string, password: string) {
     console.warn("Supabase auth check fallback", err);
   }
 
+  if (unavailable) throw new ApiError("The sign-in service is temporarily unavailable. Please retry.", 503);
   throw new ApiError("Invalid username or password. Please verify your credentials.", 401);
 }
 
@@ -224,7 +248,7 @@ export async function refreshCurrentUser(): Promise<AuthUser | null> {
     }
     const { data: user } = await query.maybeSingle();
 
-    if (user) {
+    if (user && auth.user()?.username === cur.username && auth.token() && isVendorAccount(cur) === isVendorAccount(user)) {
       const perms = Array.isArray(user.menu_permissions) ? user.menu_permissions : [];
       const updated: AuthUser = {
         ...cur,
@@ -855,7 +879,7 @@ export const api = {
           supabase.from("smr_clients").select("*").order("id"),
           fetchMergedLeads(),
           fetchMergedAllotments(),
-          request<{ data?: any[]; supplier_view?: boolean }>("GET", "/zamplia").catch(() => null),
+          request<{ data?: any[] }>("GET", "/zamplia").catch(() => null),
         ]);
 
         if (vndRes.error || cliRes.error || !allotRes.supaOk || !prjRes.supaOk || !mktRes) {
@@ -866,7 +890,6 @@ export const api = {
         const clientsRaw = cliRes.data || [];
         const registered = new Set(vendorsRaw.map(v => String(v.vendor_code || v.vendor_id || "").trim().toLowerCase()).filter(Boolean));
         const allotsRaw = allotRes.rows.filter(a => registered.has(String(a.vendor_id || "").trim().toLowerCase()));
-        if (mktRes.supplier_view) throw new Error("Sign in again to refresh private report data.");
         const mktRows = Array.isArray(mktRes?.data) ? mktRes!.data : [];
 
         const reportIds = new Map<string, string>();

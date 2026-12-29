@@ -1,6 +1,6 @@
 import { Component, type ReactNode, useCallback, useEffect, useState } from "react";
 import { Lock } from "lucide-react";
-import { auth, isVendorAccount, refreshCurrentUser, type AuthUser } from "./lib/api";
+import { auth, isVendorAccount, refreshCurrentUser, staffSession, type AuthUser } from "./lib/api";
 import { FeedbackProvider } from "./components/feedback";
 import { NAV, Shell } from "./components/Shell";
 import { Button } from "./components/ui";
@@ -193,10 +193,83 @@ class RootErrorBoundary extends Component<{ children: ReactNode }, { hasError: b
   }
 }
 
+// Mounted only for dashboard pages. Respondents and partners do not need a staff session.
+function StaffSession({ user, expired, children }: { user: AuthUser; expired: () => void; children: ReactNode }) {
+  const [state, setState] = useState<"checking" | "ready" | "offline">("checking");
+  const vendor = isVendorAccount(user);
+
+  useEffect(() => {
+    if (vendor) return;
+    let active = true;
+    let pending = false;
+    let timer: number | undefined;
+    const check = async () => {
+      if (!active || pending) return;
+      pending = true;
+      window.clearTimeout(timer);
+      try {
+        const seconds = await staffSession(user);
+        if (!active) return;
+        if (!seconds) {
+          expired();
+          return;
+        }
+        setState("ready");
+        timer = window.setTimeout(check, seconds * 1000 + 250);
+      } catch {
+        if (!active) return;
+        // A temporary connection error should never destroy a working session.
+        setState("offline");
+        timer = window.setTimeout(check, 15000);
+      } finally {
+        pending = false;
+      }
+    };
+    const visible = () => { if (!document.hidden) void check(); };
+    void check();
+    window.addEventListener("smr:check-session", check);
+    window.addEventListener("online", check);
+    document.addEventListener("visibilitychange", visible);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+      window.removeEventListener("smr:check-session", check);
+      window.removeEventListener("online", check);
+      document.removeEventListener("visibilitychange", visible);
+    };
+  }, [user, vendor, expired]);
+
+  if (vendor || state === "ready") return <>{children}</>;
+  return (
+    <div role="status" className="grid min-h-dvh place-content-center justify-items-center gap-4 bg-bg text-sm text-ink">
+      {state === "checking" ? "Checking your session…" : <>
+        <p>We couldn’t reach the account service. We’ll retry automatically.</p>
+        <Button onClick={() => window.dispatchEvent(new Event("smr:check-session"))}>Try again</Button>
+      </>}
+    </div>
+  );
+}
+
 export default function App() {
   const [user, setUser] = useState<AuthUser | null>(() => (auth.token() ? auth.user() : null));
   const route = useRoute();
   const [dark, setDark] = useTheme();
+
+  const expired = useCallback(() => {
+    // Keep the URL, so a single sign-in returns to the requested page.
+    auth.clear(false);
+    setUser(null);
+  }, []);
+
+  useEffect(() => {
+    const sync = (event: StorageEvent) => {
+      if (event.key !== "smr_auth_user" && event.key !== "smr_auth_token" && event.key !== null) return;
+      const current = auth.token() ? auth.user() : null;
+      setUser(prev => JSON.stringify(prev) === JSON.stringify(current) ? prev : current);
+    };
+    window.addEventListener("storage", sync);
+    return () => window.removeEventListener("storage", sync);
+  }, []);
 
   // Refresh latest permissions once per signed-in user session
   const userId = user?.id;
@@ -354,9 +427,11 @@ export default function App() {
           {!user ? (
             <Login onSuccess={setUser} />
           ) : (
-            <Shell route={route} user={user} dark={dark} onToggleTheme={() => setDark((d) => !d)} onLogout={logout}>
-              <PageErrorBoundary route={route}>{page()}</PageErrorBoundary>
-            </Shell>
+            <StaffSession key={user.username} user={user} expired={expired}>
+              <Shell route={route} user={user} dark={dark} onToggleTheme={() => setDark((d) => !d)} onLogout={logout}>
+                <PageErrorBoundary route={route}>{page()}</PageErrorBoundary>
+              </Shell>
+            </StaffSession>
           )}
         </PermissionsProvider>
       </FeedbackProvider>

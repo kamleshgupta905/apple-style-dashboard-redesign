@@ -9,22 +9,55 @@ function complianceReply(int $code, array $payload): never {
     exit;
 }
 
-function complianceSession(): bool {
+const SMR_SESSION_SECONDS = 8 * 60 * 60;
+
+function complianceSession(bool $login = false, ?bool &$unavailable = null): bool {
+    $id = $_COOKIE['SMRRecords'] ?? '';
+    if (!$login && (!is_string($id) || !preg_match('/^[a-zA-Z0-9,-]{16,128}$/D', $id))) return false;
     session_name('SMRRecords');
-    return session_start([
-        'use_strict_mode' => 1, 'use_only_cookies' => 1, 'cookie_httponly' => 1,
+    $options = [
+        'use_strict_mode' => 1, 'use_cookies' => 1, 'use_only_cookies' => 1, 'cookie_httponly' => 1,
         'cookie_secure' => 1, 'cookie_samesite' => 'Strict', 'cookie_path' => '/api/',
-    ]);
+        'gc_maxlifetime' => SMR_SESSION_SECONDS, 'cookie_lifetime' => SMR_SESSION_SECONDS,
+    ];
+    // Keep these records out of the shared pool cleaned by other PHP applications.
+    if (session_module_name() === 'files') {
+        $dir = sys_get_temp_dir() . '/smr-records-' . substr(hash('sha256', __DIR__), 0, 24);
+        if ((is_dir($dir) || @mkdir($dir, 0700) || is_dir($dir)) && !is_link($dir) && is_writable($dir)
+            && ($login || is_file($dir . '/sess_' . $id))) {
+            $options['save_path'] = $dir;
+            $options['gc_probability'] = 1;
+            $options['gc_divisor'] = 100;
+        }
+    }
+    if (!$login) {
+        // An expired, in-flight read should never replace a newer login cookie.
+        session_id($id);
+        $options['use_cookies'] = 0;
+    }
+    if (!session_start($options)) {
+        $unavailable = true;
+        return false;
+    }
+    if (!$login && !hash_equals($id, session_id())) {
+        session_destroy();
+        return false;
+    }
+    return true;
 }
 
-function complianceLogin(int $userId, int $secondaryStaffId = 0, array $account = []): void {
-    if (!complianceSession()) return;
-    session_regenerate_id(true);
-    $_SESSION = $userId ? ['uid' => $userId, 'until' => time() + 28800] : [];
+function complianceLogin(int $userId, int $secondaryStaffId = 0, array $account = []): bool {
+    if (!complianceSession(true)) return false;
+    if (!session_regenerate_id(true)) {
+        session_abort();
+        return false;
+    }
+    $_SESSION = $userId ? ['uid' => $userId, 'until' => time() + SMR_SESSION_SECONDS] : [];
     if ($secondaryStaffId > 0) {
-        $_SESSION = ['inventory_staff' => $secondaryStaffId, 'until' => time() + 28800];
+        $_SESSION = ['inventory_staff' => $secondaryStaffId, 'until' => time() + SMR_SESSION_SECONDS];
     }
     if ($_SESSION && $account) {
+        $_SESSION['account'] = (string)($account['username'] ?? '');
         $permissions = array_map('intval', (array)($account['menu_permissions'] ?? $account['permissions'] ?? []));
         $admin = !$permissions && in_array((int)($account['role_id'] ?? 0), [1, 4], true);
         foreach ([7 => 704, 8 => 803, 10 => 1003] as $module => $action) {
@@ -34,7 +67,7 @@ function complianceLogin(int $userId, int $secondaryStaffId = 0, array $account 
                     && !array_filter($permissions, fn($id) => intdiv($id, 100) === $module));
         }
     }
-    session_write_close();
+    return session_write_close();
 }
 
 function complianceAllowed(PDO $db, int $uid, string $scope): bool {
@@ -127,6 +160,7 @@ function handleCompliance(string $method): never {
     if ($method === 'POST' && isset($_GET['logout'])) {
         $_SESSION = [];
         session_destroy();
+        setcookie('SMRRecords', '', ['expires' => 1, 'path' => '/api/', 'secure' => true, 'httponly' => true, 'samesite' => 'Strict']);
         complianceReply(200, ['ok' => true]);
     }
     session_write_close();

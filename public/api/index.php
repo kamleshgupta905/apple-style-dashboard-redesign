@@ -1404,14 +1404,28 @@ if ($normalizedRoute === 'survey/age-exit') {
     exit;
 }
 
+if ($normalizedRoute === 'auth/session' && $method === 'GET') {
+    header('Cache-Control: private, no-store');
+    $session = null;
+    if (!vmhStaffInventory(0, $session)) {
+        $offline = !empty($session['unavailable']);
+        http_response_code($offline ? 503 : 401);
+        echo json_encode(['success' => false, 'message' => $offline ? 'Account service temporarily unavailable.' : 'Session expired.']);
+        exit;
+    }
+    echo json_encode(['success' => true, 'userId' => $session['userId'], 'username' => $session['username'],
+        'expiresIn' => max(0, $session['until'] - time())]);
+    exit;
+}
+
 if ($normalizedRoute === 'compliance') {
     require_once __DIR__ . '/compliance.php';
     handleCompliance($method);
 }
 
 if ($normalizedRoute === 'auth/login' || $normalizedRoute === 'login') {
+    header('Cache-Control: private, no-store');
     $recordUser = 0;
-    $legacyFallback = false;
     $db = getDbConnection();
     $inputUser = trim($body['username'] ?? '');
     $inputPass = (string)($body['password'] ?? '');
@@ -1453,14 +1467,6 @@ if ($normalizedRoute === 'auth/login' || $normalizedRoute === 'login') {
                     $passValid = true;
                     $needsRehash = true;
                 }
-                // 4. Fallback for legacy seed accounts (admin / vmhgroup)
-                else if (
-                    ($u['username'] === 'vmhgroup' && ($inputPass === 'vmhgroup' || $inputPass === 'Jelly')) ||
-                    ($u['username'] === 'admin' && ($inputPass === 'admin@123' || $inputPass === 'admin' || $inputPass === 'Jelly'))
-                ) {
-                    $passValid = true;
-                    $legacyFallback = true;
-                }
 
                 if ($passValid) {
                     if ($needsRehash) {
@@ -1493,7 +1499,7 @@ if ($normalizedRoute === 'auth/login' || $normalizedRoute === 'login') {
                     $u['menu_permissions'] = $menuIds;
                     $u['granular_permissions'] = $granular;
                     $authenticatedUser = $u;
-                    if (!$legacyFallback) $recordUser = (int)$u['id'];
+                    $recordUser = (int)$u['id'];
                 }
             }
         } catch (Throwable $e) {}
@@ -1547,13 +1553,18 @@ if ($normalizedRoute === 'auth/login' || $normalizedRoute === 'login') {
     // Admin access now requires a real row in `users` with a valid password.
 
     $secondary = null;
-    if (!$authenticatedUser || $legacyFallback) {
+    if (!$authenticatedUser) {
         $secondary = vmhSecondaryStaff($inputUser, $inputPass);
         if ($secondary) $authenticatedUser = $secondary;
     }
     if ($authenticatedUser) {
         require_once __DIR__ . '/compliance.php';
-        complianceLogin($recordUser, $secondary ? (int)$secondary['id'] : 0, $authenticatedUser);
+        $saved = complianceLogin($recordUser, $secondary ? (int)$secondary['id'] : 0, $authenticatedUser);
+        if (!$saved && vmhStaffRole($authenticatedUser)) {
+            http_response_code(503);
+            echo json_encode(['success' => false, 'message' => 'Could not start your staff session. Please retry.']);
+            exit;
+        }
         if ($db && !$secondary) {
             logActivity($db, 'users', $authenticatedUser['id'], 'User Login Successful', ['username' => $authenticatedUser['username']], $authenticatedUser['id']);
         }

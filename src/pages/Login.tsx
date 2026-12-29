@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Eye, EyeOff, Lock, User } from "lucide-react";
-import { login, type AuthUser } from "../lib/api";
+import { ApiError, login, type AuthUser } from "../lib/api";
 import { Button } from "../components/ui";
 
 export function Login({ onSuccess }: { onSuccess: (u: AuthUser) => void }) {
@@ -24,7 +24,9 @@ export function Login({ onSuccess }: { onSuccess: (u: AuthUser) => void }) {
       const u = await login(username.trim(), password);
       onSuccess(u);
     } catch (err: any) {
-      setError(err?.message?.includes("Network") ? err.message : "Incorrect username or password.");
+      setError(err instanceof ApiError && err.status === 401
+        ? "Incorrect username or password."
+        : err instanceof ApiError && err.status === 503 ? err.message : "Could not reach the sign-in service. Please retry.");
       setShake((s) => s + 1);
     } finally {
       setLoading(false);

@@ -2,7 +2,7 @@ import { publicStudyId, studyTitle } from "../lib/study";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ArrowUpRight, ChevronDown, Copy, Download, ExternalLink, Link2, Pencil, Plus, RefreshCw, Share2, Trash2, Users } from "lucide-react";
-import { api, setStudyStatus, deliveredCount, isCompleteSt, isVendorAccount, auth, type Lead, type Client, type Project } from "../lib/api";
+import { api, setStudyStatus, deliveredCount, isCompleteSt, isVendorAccount, type Lead, type Client, type Project } from "../lib/api";
 import { useQuery } from "../lib/useQuery";
 import { entryLink, getPublicOrigin, normalizeSurvey, type NSurvey } from "../lib/data";
 import { exportCSV, formatDate, money, num } from "../lib/utils";
@@ -318,18 +318,15 @@ function AdminSurveys() {
   const { toast } = useFeedback();
   const [syncing, setSyncing] = useState(false);
 
-  const [staffLoginRequired, setStaffLoginRequired] = useState(false);
   const [tnbNotice, setTnbNotice] = useState("");
   const [zamplia, setZamplia] = useState<ZampliaStatus | null>(null);
   const nextMarketCheck = useRef(0);
   const seenTnb = useRef<string | null | undefined>(undefined);
   const market = useQuery(async () => {
     const [surveysRes, clientsRes] = await Promise.all([
-      api.get<{ data: any[]; supplier_view?: boolean; zamplia?: ZampliaStatus; tnb?: { ok: boolean; http: number; count: number; expired: number; lastEnd?: string; revision?: string } }>("/zamplia"),
+      api.get<{ data: any[]; zamplia?: ZampliaStatus; tnb?: { ok: boolean; http: number; count: number; expired: number; lastEnd?: string; revision?: string } }>("/zamplia"),
       api.get<{ data: Client[] }>("/clients").catch(() => ({ data: [] })),
     ]);
-    setStaffLoginRequired(!!surveysRes.supplier_view);
-    if (surveysRes.supplier_view) return [];
     setZamplia(surveysRes.zamplia ?? null);
     nextMarketCheck.current = Date.now() + (surveysRes.zamplia?.state === "ready" && surveysRes.zamplia.lastCount ? 55000 : 10000);
     const feed = surveysRes.tnb;
@@ -377,7 +374,7 @@ function AdminSurveys() {
   }, []);
   // Recheck independent feeds even when the TNB revision stays unchanged.
   useQuery(async () => {
-    if (document.hidden || staffLoginRequired || market.loading || market.refreshing) return null;
+    if (document.hidden || market.loading || market.refreshing) return null;
     if (market.error || Date.now() >= nextMarketCheck.current) {
       await market.reload();
       return null;
@@ -445,24 +442,18 @@ function AdminSurveys() {
           { value: "mine", label: "My studies", count: mine.data?.length },
         ]}
       />
-      {tab === "market" && !staffLoginRequired && !market.error && zamplia?.state === "unavailable" && (
+      {tab === "market" && !market.error && zamplia?.state === "unavailable" && (
         <p role="status" className="mb-3 text-sm text-orange">
           Zamplia didn’t return a valid survey list. Retrying automatically.
           {zamplia.lastSuccess && zamplia.lastCount != null
             ? ` Last verified count was ${zamplia.lastCount} at ${new Date(zamplia.lastSuccess * 1000).toLocaleTimeString()}.` : ""}
         </p>
       )}
-      {tab === "market" && !staffLoginRequired && (market.error || tnbNotice) && (
+      {tab === "market" && (market.error || tnbNotice) && (
         <p role="status" className="mb-3 text-sm text-ink-2">{market.error ? "Refresh failed. Showing the last available inventory." : tnbNotice}</p>
       )}
       <div key={tab} className="anim-fade-in">
-        {tab === "market" && staffLoginRequired ? (
-          <div role="status" className="rounded-2xl border border-line bg-surface p-6">
-            <h3 className="font-semibold text-ink">Sign in to see client details</h3>
-            <p className="my-3 text-sm text-ink-2">Please confirm your staff account to see client names, survey IDs and rates.</p>
-            <Button onClick={() => { auth.clear(); window.location.reload(); }}>Sign in again</Button>
-          </div>
-        ) : tab === "market" ? (
+        {tab === "market" ? (
           <Marketplace
             q={market}
             tnbNotice={tnbNotice}

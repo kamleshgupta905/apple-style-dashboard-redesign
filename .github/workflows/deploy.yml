@@ -37,6 +37,7 @@ jobs:
           node scripts/verify-settlement.mjs
           php -l public/index.php
           php scripts/verify-assignments.php
+          php scripts/verify-staff-session.php
           php scripts/verify-tnb.php
           php scripts/verify-zamplia.php
           for file in public/api/*.php; do php -l "$file"; done
