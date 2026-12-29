@@ -74,14 +74,16 @@ export const auth = {
   },
   clear: (endSession = true) => {
     const current = auth.user();
-    if (endSession && current && window.location.hostname === "api.vmhgroupsmr.com") {
-      void fetch("/api/index.php?route=compliance&logout=1", {
-        method: "POST", keepalive: true,
-        headers: { "X-SMR-Auth": auth.token(), "X-SMR-User": String(current.gatewayId ?? current.id) },
-      }).catch(() => {});
-    }
+    const token = auth.token();
     localStorage.removeItem(TOKEN_KEY);
     localStorage.removeItem(USER_KEY);
+    if (endSession && current) {
+      const gateway = window.location.hostname === "api.vmhgroupsmr.com" ? "/api" : "/gw-api";
+      return fetch(gateway + "/index.php?route=compliance&logout=1", {
+        method: "POST", keepalive: true, signal: AbortSignal.timeout(10000),
+        headers: { "X-SMR-Auth": token, "X-SMR-User": String(current.gatewayId ?? current.id) },
+      });
+    }
   },
 };
 
@@ -169,11 +171,14 @@ async function request<T = any>(method: string, path: string, opts: { params?: P
 // Only the gateway can confirm the HttpOnly cookie. A cached profile is not proof of access.
 export async function staffSession(user: AuthUser, token = auth.token()) {
   try {
-    const result = await request<{ userId: number; username?: string; expiresIn: number }>("GET", "/auth/session", { token });
+    const result = await request<{ userId: number; username?: string; expiresIn: number; checkAfter?: number }>("GET", "/auth/session", { token });
     if (!result.userId || !Number.isFinite(result.expiresIn)) throw new ApiError("Invalid session response.", 503);
     if (Number(result.userId) !== Number(user.gatewayId ?? user.id) ||
         (result.username && result.username.toLowerCase() !== user.username.toLowerCase())) return 0;
-    return Math.max(0, result.expiresIn);
+    // Schedule the next check, not the long cookie lifetime (which can overflow setTimeout).
+    const interval = result.checkAfter ?? 900;
+    if (!Number.isFinite(interval) || interval < 1) throw new ApiError("Invalid session interval.", 503);
+    return Math.max(0, Math.min(result.expiresIn, interval, 900));
   } catch (error) {
     if (error instanceof ApiError && error.status === 401) return 0;
     throw error;
@@ -192,8 +197,8 @@ export async function login(username: string, password: string) {
     const user = response.user;
     user.gatewayId = user.id;
     if (!isVendorAccount(user)) {
-      const lifetime = await staffSession(user, response.token);
-      if (!lifetime) throw new ApiError("Could not start a staff session. Allow cookies for this site and try again.", 503);
+      const nextCheck = await staffSession(user, response.token);
+      if (!nextCheck) throw new ApiError("Could not start a staff session. Allow cookies for this site and try again.", 503);
     }
     auth.save(response.token, user);
     return user;

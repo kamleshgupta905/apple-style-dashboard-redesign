@@ -208,14 +208,14 @@ function StaffSession({ user, expired, children }: { user: AuthUser; expired: ()
       pending = true;
       window.clearTimeout(timer);
       try {
-        const seconds = await staffSession(user);
+        const nextCheck = await staffSession(user);
         if (!active) return;
-        if (!seconds) {
+        if (!nextCheck) {
           expired();
           return;
         }
         setState("ready");
-        timer = window.setTimeout(check, seconds * 1000 + 250);
+        timer = window.setTimeout(check, nextCheck * 1000);
       } catch {
         if (!active) return;
         // A temporary connection error should never destroy a working session.
@@ -296,19 +296,23 @@ export default function App() {
     };
   }, [userId]);
 
-  const logout = useCallback(() => {
-    try {
-      auth.clear();
-      sessionStorage.clear();
-      localStorage.removeItem("smr_auth_token");
-      localStorage.removeItem("smr_auth_user");
-    } catch (e) {
-      console.warn("Storage clear error:", e);
-    }
+  const [signingOut, setSigningOut] = useState(false);
+  const logout = useCallback(async () => {
+    setSigningOut(true);
     setUser(null);
+    try {
+      const request = auth.clear();
+      sessionStorage.clear();
+      // Give the gateway time to revoke the session before unloading this tab.
+      await request;
+    } catch (e) {
+      console.warn("Could not confirm server sign-out:", e);
+    }
     window.location.hash = "/";
     window.location.reload();
   }, []);
+
+  if (signingOut) return <div role="status" className="grid min-h-dvh place-items-center bg-bg text-sm text-ink">Signing out…</div>;
 
   // Public respondent flows (no login or dashboard chrome required)
   // Evaluated AFTER all React hooks have run unconditionally

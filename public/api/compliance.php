@@ -9,7 +9,38 @@ function complianceReply(int $code, array $payload): never {
     exit;
 }
 
-const SMR_SESSION_SECONDS = 8 * 60 * 60;
+// The browser keeps a renewable cookie. There is no deadline measured from login.
+const SMR_SESSION_SECONDS = 365 * 86400;
+const SMR_SESSION_CHECK = 15 * 60;
+
+function smrSessionDirectories(): array {
+    $suffix = '/smr-records-' . substr(hash('sha256', __DIR__), 0, 24);
+    $dirs = [];
+    // Prefer the host's private config directory outside the public site. Keep
+    // reading active sessions in the previous pool during the upgrade.
+    if (function_exists('smrPrivateConfigDir') && ($private = smrPrivateConfigDir())) {
+        $dirs[] = $private . $suffix;
+    }
+    $dirs[] = sys_get_temp_dir() . $suffix;
+    return $dirs;
+}
+
+function smrSessionCookie(string $id, int $expires): bool {
+    return setcookie('SMRRecords', $id, [
+        'expires' => $expires, 'path' => '/api/', 'secure' => true,
+        'httponly' => true, 'samesite' => 'Strict',
+    ]);
+}
+
+function smrRenewSession(): bool {
+    // Only called while holding the lock on an authenticated, unexpired session.
+    $now = time();
+    if (($_SESSION['until'] ?? 0) <= $now) return false;
+    $until = $now + SMR_SESSION_SECONDS;
+    if (!smrSessionCookie(session_id(), $until)) return false;
+    $_SESSION['until'] = $until;
+    return true;
+}
 
 function complianceSession(bool $login = false, ?bool &$unavailable = null): bool {
     $id = $_COOKIE['SMRRecords'] ?? '';
@@ -22,10 +53,23 @@ function complianceSession(bool $login = false, ?bool &$unavailable = null): boo
     ];
     // Keep these records out of the shared pool cleaned by other PHP applications.
     if (session_module_name() === 'files') {
-        $dir = sys_get_temp_dir() . '/smr-records-' . substr(hash('sha256', __DIR__), 0, 24);
-        if ((is_dir($dir) || @mkdir($dir, 0700) || is_dir($dir)) && !is_link($dir) && is_writable($dir)
-            && ($login || is_file($dir . '/sess_' . $id))) {
-            $options['save_path'] = $dir;
+        $dirs = smrSessionDirectories();
+        foreach ($dirs as $dir) {
+            if (is_string($id) && preg_match('/^[a-zA-Z0-9,-]{16,128}$/D', $id)
+                && is_file($dir . '/sess_' . $id) && !is_link($dir)) {
+                $options['save_path'] = $dir;
+                break;
+            }
+        }
+        if ($login && !isset($options['save_path'])) {
+            foreach ($dirs as $dir) {
+                if ((is_dir($dir) || @mkdir($dir, 0700) || is_dir($dir)) && !is_link($dir) && is_writable($dir)) {
+                    $options['save_path'] = $dir;
+                    break;
+                }
+            }
+        }
+        if (isset($options['save_path'])) {
             $options['gc_probability'] = 1;
             $options['gc_divisor'] = 100;
         }
@@ -46,6 +90,17 @@ function complianceSession(bool $login = false, ?bool &$unavailable = null): boo
     return true;
 }
 
+function smrSetSessionPermissions(array $account): void {
+    $permissions = array_map('intval', (array)($account['menu_permissions'] ?? $account['permissions'] ?? []));
+    $admin = !$permissions && in_array((int)($account['role_id'] ?? 0), [1, 4], true);
+    foreach ([7 => 704, 8 => 803, 10 => 1003] as $module => $action) {
+        $edit = $account['granular_permissions'][$module]['edit'] ?? 1;
+        $_SESSION['manage'][$module] = $admin || ($edit && in_array($action, $permissions, true))
+            || ($edit && in_array($module, $permissions, true)
+                && !array_filter($permissions, fn($id) => intdiv($id, 100) === $module));
+    }
+}
+
 function complianceLogin(int $userId, int $secondaryStaffId = 0, array $account = []): bool {
     if (!complianceSession(true)) return false;
     if (!session_regenerate_id(true)) {
@@ -58,14 +113,8 @@ function complianceLogin(int $userId, int $secondaryStaffId = 0, array $account 
     }
     if ($_SESSION && $account) {
         $_SESSION['account'] = (string)($account['username'] ?? '');
-        $permissions = array_map('intval', (array)($account['menu_permissions'] ?? $account['permissions'] ?? []));
-        $admin = !$permissions && in_array((int)($account['role_id'] ?? 0), [1, 4], true);
-        foreach ([7 => 704, 8 => 803, 10 => 1003] as $module => $action) {
-            $edit = $account['granular_permissions'][$module]['edit'] ?? 1;
-            $_SESSION['manage'][$module] = $admin || ($edit && in_array($action, $permissions, true))
-                || ($edit && in_array($module, $permissions, true)
-                    && !array_filter($permissions, fn($id) => intdiv($id, 100) === $module));
-        }
+        smrSetSessionPermissions($account);
+        $_SESSION['checked'] = time();
     }
     return session_write_close();
 }
@@ -152,7 +201,7 @@ function handleCompliance(string $method): never {
     if (empty($_SESSION['uid']) && !($method === 'POST' && isset($_GET['logout']) && !empty($_SESSION['inventory_staff']))) {
         complianceReply(401, ['message' => 'Sign out and sign back in to access documents.']);
     }
-    if (($_SESSION['until'] ?? 0) < time()
+    if (($_SESSION['until'] ?? 0) <= time()
         || (string)($_SESSION['uid'] ?? $_SESSION['inventory_staff']) !== ($_SERVER['HTTP_X_SMR_USER'] ?? '')) {
         complianceReply(401, ['message' => 'Sign out and sign back in to access documents.']);
     }
@@ -160,7 +209,7 @@ function handleCompliance(string $method): never {
     if ($method === 'POST' && isset($_GET['logout'])) {
         $_SESSION = [];
         session_destroy();
-        setcookie('SMRRecords', '', ['expires' => 1, 'path' => '/api/', 'secure' => true, 'httponly' => true, 'samesite' => 'Strict']);
+        smrSessionCookie('', 1);
         complianceReply(200, ['ok' => true]);
     }
     session_write_close();
