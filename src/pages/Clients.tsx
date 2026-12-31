@@ -100,6 +100,68 @@ const blank = {
   status: "Y",
 };
 
+type ZampliaSync = {
+  ok: boolean;
+  checked: number | null;
+  attempt: number | null;
+  delayed: boolean;
+  pending?: number;
+  rejected?: number;
+  months?: Record<string, { positive: number; negative: number }>;
+  items?: { report_month: string; respondent: string; decision: string }[];
+};
+
+const reviewReasons: Record<string, string> = {
+  unmatched: "No matching receipt",
+  ambiguous: "Multiple attempts",
+  conflict: "Conflicting reports",
+  session_unavailable: "Waiting for Zamplia",
+  id_mismatch: "Session IDs differ",
+  session_review: "Session status needs review",
+  unverified: "No verified completion",
+  missing_rate: "Missing vendor CPI",
+  excluded: "Test or placeholder ID",
+  queued: "Verification pending",
+};
+
+function ZampliaReconciliation() {
+  const sync = useQuery(async () => {
+    const { data } = await api.get<{ data: ZampliaSync }>("/zamplia/reconciliation-status");
+    if (data?.pending == null) throw new Error("Reconciliation details unavailable.");
+    return data;
+  }, [], { poll: 60000 });
+  const s = sync.data;
+  const warning = sync.error || (s?.attempt && (!s.ok || s.delayed) ? "Sync delayed. Showing the last confirmed totals." : "");
+  return (
+    <div className="mb-3 space-y-1 border-t border-line pt-3 text-xs text-ink-3">
+      <p className="font-semibold text-ink">Zamplia rejections</p>
+      {warning && <p className="text-orange" role="status">{warning}</p>}
+      {s?.checked ? (
+        <>
+          <p>Last checked {new Date(s.checked * 1000).toLocaleString()}</p>
+          {Object.entries(s.months || {}).map(([month, counts]) => (
+            <p key={month}>{month} · {counts.negative} reported</p>
+          ))}
+          <p className="font-medium text-ink">{s.rejected} matched since setup · {s.pending} awaiting review</p>
+          {!!s.items?.length && (
+            <details onClick={e => e.stopPropagation()} className="pt-1">
+              <summary className="cursor-pointer text-accent">Review respondent IDs{s.items.length < (s.pending || 0) ? " (latest 100)" : ""}</summary>
+              <ul className="max-h-48 divide-y divide-line overflow-auto">
+                {s.items.map(row => (
+                  <li key={row.report_month + ":" + row.respondent} className="break-all py-2">
+                    <span className="font-mono text-ink">{row.respondent}</span>
+                    <p>{row.report_month} · {reviewReasons[row.decision] || "Needs review"}</p>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+        </>
+      ) : !warning && <p>{sync.loading ? "Checking…" : "Waiting for the first report."}</p>}
+    </div>
+  );
+}
+
 export function Clients() {
   const { can, user: currentAuthUser } = usePermissions();
   const { toast, confirm } = useFeedback();
@@ -333,6 +395,7 @@ export function Clients() {
                   <Toggle checked={!!Number(c.security_enabled)} onChange={(v) => toggleSecurity(c, v)} label="Toggle security gate" />
                 </div>
 
+                {normalizeClientApiType(c.api_type, c.client_name, c.client_code, c.feed_api_url) === "zamplia" && <ZampliaReconciliation />}
                 {/* Direct Action Buttons: Integration / Redirects, Edit and Delete */}
                 <div
                   className="flex items-center justify-between gap-2 pt-2 border-t border-line/60"

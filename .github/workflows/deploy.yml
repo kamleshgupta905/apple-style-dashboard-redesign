@@ -42,6 +42,7 @@ jobs:
           php scripts/verify-staff-session.php
           php scripts/verify-tnb.php
           php scripts/verify-zamplia.php
+          php scripts/verify-zamplia-reconciliation.php
           for file in public/api/*.php; do php -l "$file"; done
 
       - name: Build production bundle

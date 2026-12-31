@@ -258,11 +258,15 @@ function vmhRejectReceipt(PDO $db, string $buyer, string $key, array $body): arr
     if (count($rows) !== 1) return [409,'A unique confirmed completion is required.'];
     $row = $rows[0];
     if (($uid && $uid !== $row['respondent']) || ($pid && $pid !== $row['original_id'])) return [409,'Receipt mismatch.'];
-    $changed = vmhReceiptQuery($db, 'UPDATE smr_survey_receipts SET rejected_at=?,
-        due_at=CASE WHEN delivered=1 THEN ? ELSE due_at END WHERE txn=? AND rejected_at IS NULL',
-        [time(),time(),$row['txn']])->rowCount();
-    if ($changed) vmhNotifyChange();
+    if (vmhReverseComplete($db,$row['txn'])) vmhNotifyChange();
     return [200,$row['txn']];
+}
+
+// Both the authenticated client webhook and the verified supplier report use this transition.
+function vmhReverseComplete(PDO $db, string $txn): bool {
+    return vmhReceiptQuery($db, 'UPDATE smr_survey_receipts SET rejected_at=?,
+        due_at=CASE WHEN delivered=1 THEN ? ELSE due_at END WHERE txn=? AND outcome=1 AND rejected_at IS NULL',
+        [time(),time(),$txn])->rowCount() === 1;
 }
 
 function vmhPostbackReply(int $status, array $result): never {
