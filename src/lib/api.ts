@@ -493,6 +493,17 @@ async function fetchMergedLeads(limit = Infinity): Promise<{ rows: any[]; supaOk
         study_cpi: Number(lead.study_cpi) || original.study_cpi };
     } else if (isTestLead(lead)) rows[i].is_test = true;
   }
+  // Apply confirmed client reversals after matching both copies of each lead.
+  const finalRows = rows.filter(r => !isPendingSt(r.status) && r.uid && r.vendor_code && r.project_id);
+  for (let n = 0; n < finalRows.length; n += 500) {
+    const batch = finalRows.slice(n, n+500);
+    const items = batch.map(r => ({ vendor: r.vendor_code, ref: r.vmh_id || r.project_id, uid: r.uid }));
+    const { data } = await request<{data: (Partial<Lead> | null)[]}>("POST", "/partner/receipts", {body: {items}});
+    if (!Array.isArray(data) || data.length !== batch.length) throw new Error("Could not confirm survey payments.");
+    data.forEach((receipt, i) => {
+      if (receipt) Object.assign(batch[i], receipt);
+    });
+  }
   const safeRows = vendor ? rows.map(r => ({ ...r, cpi: undefined, client_cpi: undefined, study_cpi: undefined })) : rows;
   return { rows: classifyOutcomes(safeRows).slice(0, limit), supaOk: true };
 }
@@ -2051,6 +2062,9 @@ export interface Client {
 }
 
 export interface Lead {
+  transaction_id?: string;
+  receipt_cpi?: number | string | null;
+  rejected?: boolean;
   excluded?: string;
   id: number;
   client_id?: string | number;

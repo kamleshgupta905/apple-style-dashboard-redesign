@@ -126,7 +126,7 @@ export function Leads() {
       (l) =>
         (status === "all" || l.status === status) &&
         (isVendor || vendor === "all" || l.vendor_code === vendor) &&
-        (!t || [l.uid, l.ip_address, l.project_id, l.project_name, l.country, isVendor ? "" : l.client_name].some((x) => String(x ?? "").toLowerCase().includes(t))),
+        (!t || [l.uid, l.transaction_id, l.ip_address, l.project_id, l.project_name, l.country, isVendor ? "" : l.client_name].some((x) => String(x ?? "").toLowerCase().includes(t))),
     );
   }, [filteredLeads, search, status, vendor, isVendor]);
 
@@ -272,7 +272,7 @@ export function Leads() {
         empty={<EmptyState title="No sessions found" message="Adjust filters, or wait for new traffic." />}
         toolbar={
           <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
-            <SearchInput value={search} onChange={setSearch} placeholder="UID, IP, study, country" className="sm:w-72" />
+            <SearchInput value={search} onChange={setSearch} placeholder="UID, transaction ID, study, IP" className="sm:w-72" />
             <div className="grid grid-cols-2 gap-2 sm:flex">
               <Select value={status} onChange={(e) => setStatus(e.target.value)} className="!h-10 !text-[14px] sm:w-44" aria-label="Status">
                 <option value="all">All outcomes</option>
@@ -302,6 +302,8 @@ export function Leads() {
               {[
                 ["Study", `${open.project_name}`],
                 ["Study ID", open.project_id],
+                ...(open.transaction_id ? [["Transaction ID", open.transaction_id]] : []),
+                ...(open.receipt_cpi != null ? [["Vendor CPI", "$" + Number(open.receipt_cpi).toFixed(2)]] : []),
                 ...(!isVendor ? [["Vendor", `${open.vendor_name || ""} (${open.vendor_code})`]] : []),
                 ["Country", open.country],
                 ["IP address", open.ip_address],

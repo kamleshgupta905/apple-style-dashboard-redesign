@@ -26,6 +26,9 @@ export function VendorIntegrationModal({
   const [connection, setConnection] = useState<{ code: string; message: string } | null>(null);
 
   // Callbacks state
+  const [endpoint, setEndpoint] = useState("");
+  const [delivery, setDelivery] = useState<{ enabled: boolean; host: string; retrying?: number } | null>(null);
+  const [savingPostback, setSavingPostback] = useState(false);
   const [cbComplete, setCbComplete] = useState("");
   const [cbTerm, setCbTerm] = useState("");
   const [cbOverquota, setCbOverquota] = useState("");
@@ -58,7 +61,36 @@ export function VendorIntegrationModal({
     };
   }, [vCode]);
 
+  useEffect(() => {
+    let active = true;
+    setDelivery(null);
+    setEndpoint("");
+    if (vCode && tab === "callbacks") {
+      api.post<{enabled: boolean; host: string}>("/partner/postback", { code: vCode, action: "read" })
+        .then(result => { if (active) setDelivery(result); })
+        .catch(() => { if (active) toast("Could not check the postback settings.", "error"); });
+    }
+    return () => { active = false; };
+  }, [vCode, tab]);
+
   if (!vendor) return null;
+
+  const savePostback = async (action: "save" | "disable") => {
+    if (delivery?.enabled && !await confirm({
+      title: action === "disable" ? "Disable vendor postbacks?" : "Change the vendor endpoint?",
+      message: "This affects future callbacks and any pending deliveries for " + vName + ".",
+      confirmLabel: action === "disable" ? "Disable" : "Update endpoint",
+    })) return;
+    setSavingPostback(true);
+    try {
+      const result = await api.post<{enabled: boolean; host: string}>("/partner/postback", { code: vCode, action, endpoint });
+      setDelivery(result);
+      setEndpoint("");
+      toast(result.enabled ? "Vendor postbacks enabled." : "Vendor postbacks disabled.");
+    } catch (err: any) {
+      toast(err.message || "Could not update postbacks.", "error");
+    } finally { setSavingPostback(false); }
+  };
 
   const publicOrigin =
     typeof window !== "undefined" && window.location.hostname.includes("vmhgroupsmr.com")
@@ -99,6 +131,9 @@ export function VendorIntegrationModal({
         `Redirect signing: ${publicOrigin}/#/hashing-guide`,
         `S2S and return URLs: ${publicOrigin}/#/s2s-guide`,
         "",
+        "For server callbacks, share a public HTTPS endpoint accepting JSON POST.",
+        "Statuses: 1 Complete, 2 Terminate, 3 Overquota, 4 Security, 5 Rejected after completion.",
+        "Match reversals by transactionId. Deduplicate retries by eventId. cpi is the assigned USD rate. amount is the signed adjustment.",
         "Please send your return URLs with [UID] for Complete (10), Terminate (20), Overquota (30) and optionally Security (40).",
       ].join("\n");
       await navigator.clipboard.writeText(text);
@@ -205,7 +240,7 @@ export function VendorIntegrationModal({
           onChange={setTab as any}
           options={[
             { value: "links", label: "Entry Links (1)" },
-            { value: "callbacks", label: "Return URLs (3–4)" },
+            { value: "callbacks", label: "Return URLs & S2S" },
             { value: "api", label: "API Key & 3 Guides" },
           ]}
         />
@@ -302,6 +337,23 @@ export function VendorIntegrationModal({
         {/* Tab 2: S2S Callbacks & Postbacks */}
         {tab === "callbacks" && (
           <div className="space-y-4">
+            <section className="space-y-3 rounded-2xl border border-line p-4">
+              <h4 className="text-sm font-semibold">Vendor postbacks</h4>
+              <p className="text-xs text-ink-3 break-all" role="status">
+                {delivery ? delivery.enabled ? "Enabled for " + delivery.host : "Disabled" : "Checking configuration…"}
+              </p>
+              {!!delivery?.retrying && <p className="text-xs text-orange">Awaiting delivery after a failed attempt: {delivery.retrying}</p>}
+              <Field label="HTTPS endpoint" hint="We send final outcomes and confirmed rejections here. Use the transaction ID to match each reversal.">
+                <Input type="url" autoComplete="off" value={endpoint} placeholder="https://panel.example/postback"
+                  onChange={e => setEndpoint(e.target.value)} />
+              </Field>
+              <div className="flex flex-wrap justify-end gap-2">
+                {delivery?.enabled && <Button size="sm" variant="ghost" disabled={savingPostback} onClick={() => savePostback("disable")}>Disable</Button>}
+                <Button size="sm" loading={savingPostback} disabled={!delivery || !endpoint.trim()} onClick={() => savePostback("save")}>
+                  Save endpoint
+                </Button>
+              </div>
+            </section>
             <p className="text-xs text-ink-3 leading-relaxed">
               Save <strong>{vName}&apos;s</strong> 3 core return links (Complete, Terminate, Overquota) plus optional Security link using <code className="font-mono">[UID]</code>.
             </p>

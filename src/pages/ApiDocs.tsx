@@ -908,6 +908,13 @@ $valid = hash_equals($expected, strtolower($_GET["hash"] ?? ""));`}
         {/* SECTION 3: S2S & RETURN REDIRECT GUIDE */}
         {section === "s2s" && (
           <div className="space-y-5">
+            <section className="space-y-3 rounded-xl border border-line bg-surface p-5 text-sm leading-relaxed">
+              <h2 className="font-semibold">Vendor postbacks</h2>
+              <p>Share a public HTTPS endpoint with VMH. We send JSON by POST for the final result. Return HTTP 2xx and process each eventId only once.</p>
+              <p>1 Complete · 2 Terminate · 3 Over quota · 4 Security · 5 Rejected after completion</p>
+              <p>Each message includes supplierId, projectId, respondentId, transactionId, eventId, event, status, cpi, currency, amount, timestamp and hash. The transactionId stays the same for a rejection. The eventId changes.</p>
+              <p>The cpi field holds your assigned USD rate. The amount is positive for a complete, zero for a non-paying exit and negative for a rejection. A missing rate is null and needs review. A screen-out followed by another study has no final postback.</p>
+            </section>
             <section className="rounded-xl border border-black/[0.08] dark:border-white/[0.09] bg-white dark:bg-[#13151a] p-5 sm:p-7 space-y-5">
               <div className="flex items-center gap-2 text-slate-900 dark:text-white font-bold text-base">
                 <Webhook size={17} className="text-amber-600 dark:text-amber-400" />

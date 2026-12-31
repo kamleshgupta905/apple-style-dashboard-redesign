@@ -10,6 +10,7 @@ import {
   Globe,
   Key,
 } from "lucide-react";
+import { api } from "../lib/api";
 import { supabase } from "../lib/supabase";
 import { Badge, Button, CopyButton, Field, Input, Modal, Segmented } from "./ui";
 import { useFeedback } from "./feedback";
@@ -23,7 +24,8 @@ export function ClientIntegrationModal({
   onClose: () => void;
   onSaved?: () => void;
 }) {
-  const { toast } = useFeedback();
+  const { toast, confirm } = useFeedback();
+  const [issuing, setIssuing] = useState(false);
   const [tab, setTab] = useState<"inbound" | "s2s" | "outbound">("inbound");
   const [copiedAll, setCopiedAll] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -45,6 +47,26 @@ export function ClientIntegrationModal({
 
   const cCode = client.client_code || client.client_name?.replace(/\s+/g, "_").toUpperCase() || "CLIENT";
   const cName = client.client_name || cCode;
+  const issueRejectionKey = async () => {
+    if (!await confirm({
+      title: "Issue a new rejection key?",
+      message: "The previous key for " + cName + " will stop working immediately. Share the new instructions privately with this client.",
+      confirmLabel: "Issue and copy",
+    })) return;
+    setIssuing(true);
+    try {
+      const result = await api.post<{key: string}>("/client/rejection-key", {code: cCode});
+      await navigator.clipboard.writeText([
+        "POST " + origin + "/api/s2s/rejection",
+        "Content-Type: application/json", "X-VMH-Rejection-Key: " + result.key, "",
+        JSON.stringify({client: cCode, projectId: "[YOUR_STUDY_ID]", respondentId: "[RESPONDENT_ID]"}),
+        "Send only confirmed post-completion rejections. A 409 means we could not match exactly one completion.",
+      ].join("\n"));
+      toast("Private rejection instructions copied.");
+    } catch (err: any) {
+      toast(err.message || "Could not issue and copy the key.", "error");
+    } finally { setIssuing(false); }
+  };
   const origin = typeof window !== "undefined" ? window.location.origin : "https://api.vmhgroupsmr.com";
 
   // 100% Static Inbound Return Redirect URLs (Given to Client)
@@ -319,6 +341,12 @@ export function ClientIntegrationModal({
             </div>
           </div>
 
+          <section className="space-y-3 rounded-2xl border border-line p-4">
+            <h4 className="text-sm font-semibold">Automatic rejections</h4>
+            <p className="text-xs leading-relaxed text-ink-3">Ask the client to send confirmed rejections here with their study ID and respondent ID. We match the original complete and notify the vendor if postbacks are enabled.</p>
+            <p className="break-all font-mono text-xs">{origin}/api/s2s/rejection</p>
+            <Button size="sm" loading={issuing} onClick={issueRejectionKey}>Issue key &amp; copy instructions</Button>
+          </section>
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="rounded-2xl border border-line bg-surface p-3.5 space-y-1">
               <span className="text-[11px] font-semibold uppercase text-ink-3">Client Code</span>

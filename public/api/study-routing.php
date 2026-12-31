@@ -106,7 +106,7 @@ function vmhRememberStudies(array $studies): void {
         $now = time();
         foreach ($studies as $ref => $row) {
             if (empty($row['cpi']) && !empty($history[$ref]['cpi'])) $row['cpi'] = $history[$ref]['cpi'];
-            $history[$ref] = ['seen' => $now] + array_intersect_key($row, array_flip(['id','name','client','client_id','cpi']));
+            $history[$ref] = ['seen' => $now] + array_intersect_key($row, array_flip(['id','name','client','client_id','cpi','source']));
         }
         $history = array_filter($history, fn($row) => $row['seen'] > $now - 90 * 86400);
         $encoded = json_encode($history);

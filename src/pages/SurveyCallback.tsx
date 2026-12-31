@@ -14,6 +14,7 @@ import {
   ArrowRight,
   Loader2,
 } from "lucide-react";
+import { api } from "../lib/api";
 import { supabase } from "../lib/supabase";
 import {
   findNextAvailableStudy,
@@ -241,8 +242,12 @@ export function SurveyCallback() {
         setNoMoreSurveys(true);
         return;
       }
+      const trackedPid = marketRef(publicId) ? publicId : outcomeIsComplete ? await assignedProjectId(resolvedPid) : resolvedPid;
+      const confirmOutcome = () => api.post("/survey/recorded-outcome", {
+        uid, vendor: resolvedVid, ref: publicId, project: trackedPid,
+        outcome: outcomeIsComplete ? "complete" : outcomeIsTerm ? "terminate" : outcomeIsOverquota ? "overquota" : "security",
+      }).catch(() => console.warn("Could not confirm the vendor receipt."));
       if (outcomeIsComplete) {
-        const trackedPid = marketRef(publicId) ? publicId : await assignedProjectId(resolvedPid);
         await recordStudyComplete(trackedPid, resolvedVid, uid);
       } else {
         const recorded = await recordStudyDisqualify(
@@ -255,6 +260,7 @@ export function SurveyCallback() {
         if (outcomeIsTerm && recorded && resolvedVid && resolvedPid !== "SMR-STUDY-LIVE") {
           const next = await findNextAvailableStudy(publicId, resolvedVid, uid).catch(() => null);
           if (next) {
+            await confirmOutcome();
             const entry = new URL(studyLink(window.location.origin, resolvedVid, next));
             entry.searchParams.set("uid", uid);
             window.location.replace(entry.href);
@@ -265,6 +271,7 @@ export function SurveyCallback() {
 
       setVerifying(false);
       setIsRouting(false);
+      if (resolvedVid && trackedPid) await confirmOutcome();
       const destination = returnUrl || targetCallback;
       if (outcomeIsComplete) setCountdown(destination ? 5 : null);
       else if (destination) setTimeout(() => { window.location.href = destination; }, 500);

@@ -18,6 +18,13 @@ const lead = { id: 1, uid: "abc-100", status: "10", vendor_code: "V1", project_i
   vmh_id: "VMH-S1", created_at: "2026-12-02T00:00:00Z", study_cpi: "4.75", cpi: 1 };
 const assignment = { project_id: "A", vendor_id: "v1", vmh_id: "VMH-S1", vendor_cpi: "1.25",
   complete_count: 50, created_at: "2026-12-01T00:00:00Z" };
+const verified = {...lead, receipt_cpi: "2.00"};
+assert.equal(settlement([verified], [assignment]).total_payout, 2);
+const reversed = classifyOutcomes([{...verified, rejected:true}]);
+assert.equal(reversed[0].status, "Rejected");
+for (const field of ["total_completes","total_revenue","total_payout","matched_margin"]) {
+  assert.equal(settlement(reversed, [assignment])[field], 0);
+}
 const entries = classifyOutcomes([
   { ...lead, id: 2, created_at: "2026-12-03T00:00:00Z", status: "Complete" }, lead,
   ...["TEST_VERIFY", "test123", "verify-123", "QA_123", "sandbox_1"].map(uid => ({...lead, uid})),

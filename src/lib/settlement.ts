@@ -20,6 +20,7 @@ export function classifyOutcomes(rows: Row[]) {
   const seen = new Set<string>();
   return [...rows].sort((a,b) => (Date.parse(a.created_at) || Infinity) - (Date.parse(b.created_at) || Infinity)
     || Number(a.id) - Number(b.id)).map(r => {
+    if (r.rejected) return { ...r, status: "Rejected", reason: "Client rejected this completion" };
     if (!isCompleteSt(r.status)) return r;
     const uid = String(r.uid ?? "").trim();
     const study = key(r.vmh_id || r.project_id);
@@ -50,7 +51,8 @@ export function settlement(rows: Row[], assignments: Row[], clientRate: (r: Row)
     completes++;
     const client = units(r.client_cpi) || units(r.study_cpi) || units(clientRate(r));
     const matches = assignments.filter(a => assignedOutcome(a, r));
-    const vendor = matches.length === 1 ? units(matches[0].vendor_cpi) : 0;
+    const vendor = r.receipt_cpi != null ? units(r.receipt_cpi)
+      : matches.length === 1 ? units(matches[0].vendor_cpi) : 0;
     sales += client;
     payout += vendor;
     if (!client) missingClient++;
