@@ -3592,6 +3592,18 @@ function fetchAllMarketplaceSurveys(bool $forceRefresh = false): array {
     return ['merged' => $merged, 'clientCounts' => $clientCounts, 'tnb' => $tnb, 'zamplia' => $zamplia['status']];
 }
 
+if ($normalizedRoute === 'zamplia/reconciliation-status' && $method === 'GET') {
+    require_once __DIR__ . '/zamplia-reconciliation.php';
+    header('Cache-Control: private, no-store');
+    try {
+        echo json_encode(['success'=>true, 'data'=>vmhZamStatus(vmhPostbackDb(),vmhStaffInventory())], JSON_THROW_ON_ERROR);
+    } catch (Throwable $e) {
+        http_response_code(503);
+        echo json_encode(['success'=>false,'message'=>'Reconciliation status unavailable.']);
+    }
+    exit;
+}
+
 if (in_array($normalizedRoute, ['zamplia/tnb-status', 'zamplia/tnb-history'], true)) {
     header('Cache-Control: private, no-store');
     $history = $normalizedRoute === 'zamplia/tnb-history';

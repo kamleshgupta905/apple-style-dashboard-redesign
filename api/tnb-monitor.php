@@ -14,6 +14,17 @@ define('SMR_TNB_WORKER', true);
 $_SERVER['REQUEST_METHOD'] = 'GET';
 require __DIR__ . '/index.php';
 
+// Reuse the installed Hostinger schedule. Release the TNB lock before any
+// reconciliation network calls so a slow supplier cannot delay the next check.
+register_shutdown_function(static function () use ($lock) {
+    global $normalizedRoute, $method;
+    flock($lock, LOCK_UN);
+    require_once __DIR__ . '/study-routing.php';
+    require_once __DIR__ . '/postbacks.php';
+    require_once __DIR__ . '/zamplia-reconciliation.php';
+    vmhZamWorker();
+});
+
 $client = null;
 foreach (getActiveClientsForMarketplace() as $candidate) {
     if (strtoupper(trim($candidate['client_code'] ?? '')) === 'TNB_GLOBAL') {

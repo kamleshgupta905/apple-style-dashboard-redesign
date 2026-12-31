@@ -63,7 +63,8 @@ function vmhDestination(array $study, string $uid, string $ip): ?string {
     if (!in_array($study['status'], ['live', 'active'], true)) return null;
     $url = $study['url'];
     $source = $study['source'];
-    if ($url === '' && $source === 'zamplia') {
+    $generated = $url === '' && $source === 'zamplia';
+    if ($generated) {
         $gen = zampliaRequest('/Surveys/GenerateLink', [
             'SurveyId' => $study['id'], 'IpAddress' => $ip, 'TransactionId' => $uid
         ]);
@@ -79,6 +80,12 @@ function vmhDestination(array $study, string $uid, string $ip): ?string {
         if (!str_ends_with($host, '.surveysherpa.com')) return null;
         parse_str($parts['query'] ?? '', $query);
         if (isset($query['sid']) && (string)$query['sid'] !== $study['id']) return null;
+    }
+    // GenerateLink may already contain the URL-encoded TransactionId. Keep it
+    // intact rather than adding a second uid parameter to a signed link.
+    if ($generated && $isZamplia) {
+        parse_str($parts['query'] ?? '', $fields);
+        if (isset($fields['uid']) && $fields['uid'] === $uid) return $url;
     }
     return replaceUID($url, $uid, $study['id']);
 }
