@@ -427,24 +427,6 @@ function getSecurityPolicy(): array {
 }
 
 // -------------------------------------------------------------
-// Server-to-Server (S2S) Callback Dispatcher
-// -------------------------------------------------------------
-function dispatchS2S(string $endpoint, array $payload): void {
-    if (empty($endpoint) || !filter_var($endpoint, FILTER_VALIDATE_URL)) return;
-
-    // Fast asynchronous cURL post (1.5s timeout)
-    $ch = curl_init();
-    curl_setopt($ch, CURLOPT_URL, $endpoint);
-    curl_setopt($ch, CURLOPT_POST, true);
-    curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($payload));
-    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-    curl_setopt($ch, CURLOPT_TIMEOUT_MS, 1500);
-    curl_setopt($ch, CURLOPT_HTTPHEADER, ['Content-Type: application/json']);
-    @curl_exec($ch);
-    @curl_close($ch);
-}
-
-// -------------------------------------------------------------
 // Real Native JSON Persistence Engine (Leads & Fraud Tracking)
 // -------------------------------------------------------------
 function recordLead(array $data): void {
@@ -524,6 +506,11 @@ require_once __DIR__ . '/tnb.php';
 if (PHP_SAPI === 'cli' && defined('SMR_TNB_WORKER')) return;
 require_once __DIR__ . '/zamplia-inventory.php';
 require_once __DIR__ . '/study-routing.php';
+require_once __DIR__ . '/postbacks.php';
+if (in_array($normalizedRoute, ['partner/postback','client/rejection-key','s2s/rejection','survey/recorded-outcome'], true)) {
+    vmhHandlePostback($normalizedRoute, $method, (array)$body);
+}
+if ($normalizedRoute === 'zamplia/tnb-status' && $method === 'GET') register_shutdown_function('vmhFlushReceipts');
 
 // -------------------------------------------------------------
 // Supabase Settlement Sync Helpers (Matches exact PostgREST schema)
@@ -1176,6 +1163,9 @@ if ($normalizedRoute === 's2s/callback' || $normalizedRoute === 's2s') {
     $uid = trim((string)($_GET['rid'] ?? $_GET['uid'] ?? $_GET['pid'] ?? $body['rid'] ?? $body['uid'] ?? ''));
     $surveyId = trim((string)($_GET['pid'] ?? $_GET['surveyid'] ?? $body['pid'] ?? $body['surveyId'] ?? ''));
     $rawSt = strtolower(trim((string)($_GET['status'] ?? $body['status'] ?? 'complete')));
+    if (in_array($rawSt, ['5','50','rejected','reject','reversal','reversed'],true)) {
+        vmhHandlePostback('s2s/rejection', $method, (array)$body);
+    }
     $statusMap = [
         '10' => 'Complete', '1' => 'Complete', 'complete' => 'Complete',
         '20' => 'Terminates', '2' => 'Terminates', 'terminate' => 'Terminates',
@@ -1288,6 +1278,15 @@ if ($normalizedRoute === 's2s/callback' || $normalizedRoute === 's2s') {
             'existing_supa_lead' => $s2sSupaLead,
             'increment_allotment' => ($s2sVendorId !== '' && !$s2sAlreadyCompleted),
         ]);
+        if (!$s2sAlreadyCompleted && $s2sVendorId && $s2sPublicId) {
+            $final = true;
+            if ($s2sStatusParam === 'terminate') {
+                require_once __DIR__ . '/supply.php';
+                try { $final = !vmhNextAssignment($s2sVendorId,$uid,[$s2sPublicId,$s2sRawId]); }
+                catch (Throwable $e) { $final = false; }
+            }
+            vmhRecordReceipt($s2sVendorId,$s2sPublicId,$s2sRawId,$uid,$s2sStatusParam,$s2sSupaLead ?: $s2sLead,$final);
+        }
     }
 
     echo json_encode([
@@ -1373,6 +1372,7 @@ if (!$isPublic) {
 // 0. Universal Auth & Permissions Verification (MySQL `users` & `menu_permissions`)
 // -------------------------------------------------------------
 // End an ineligible session in place. Never trigger a return link or a waterfall.
+if ($normalizedRoute === 'partner/receipts') vmhHandlePostback($normalizedRoute, $method, (array)$body);
 if ($normalizedRoute === 'survey/age-exit') {
     $receipt = $body['receipt'] ?? '';
     if ($method !== 'POST' || !is_string($receipt) || !preg_match('/^[a-f0-9]{32}$/D', $receipt)) {
@@ -2877,6 +2877,7 @@ if (
         try {
             $next = vmhNextAssignment($vendorId, $uid, [$callbackRef, (string)$surveyId]);
             if ($next) {
+                vmhRecordReceipt($vendorId, $callbackRef, $surveyId, $uid, 'terminate', $supaLeadRecord ?: $leadRecord, false);
                 header('Cache-Control: no-store');
                 header('Referrer-Policy: no-referrer');
                 // Start a normal entry so the next callback can resolve the new
@@ -2957,22 +2958,9 @@ if (
     // 2. Market Xcel Anti-Tamper SHA3-256 Hashing
     $finalVendorUrl = buildHashedRedirectUrl($baseUrlWithUid, $secretKey);
 
-    // 3. Dispatch S2S if enabled
-    if (!empty($vendorObj['s2s_enabled']) && !empty($vendorObj['s2s_endpoint'])) {
-        $s2sStatusNum = match($statusParam) {
-            'complete' => 1,
-            'terminate' => 2,
-            'overquota' => 3,
-            default => 4
-        };
-        dispatchS2S($vendorObj['s2s_endpoint'], [
-            'supplierId' => $vendorObj['vendor_id'] ?? $vendorId,
-            'respondentId' => $uid,
-            'status' => $s2sStatusNum,
-            'projectId' => $publicId,
-            'timestamp' => time(),
-            'hash' => computeSha3Hash($uid, $secretKey)
-        ]);
+    if (!$skipOutcome && !$alreadyCompleted && $hasResolvedVendor && $hasResolvedProject
+        && !str_starts_with($normalizedRoute, 'survey/return-preview')) {
+        vmhRecordReceipt($vendorId, $callbackRef, $surveyId, $uid, $statusParam, $supaLeadRecord ?: $leadRecord);
     }
 
     $isPreviewMode = !empty($_GET['preview']) || !empty($_GET['preview_mode']);
